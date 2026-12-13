@@ -80,8 +80,12 @@ static void reset_context_manager(struct init_state* init) {
 	(void)context_set_capability(CAP_ID_INVALID);
 	if (init->context_manager_cap != CAP_ID_INVALID) (void)cap_drop(init->context_manager_cap);
 	if (init->host_environment_cap != CAP_ID_INVALID) (void)cap_drop(init->host_environment_cap);
+	if (init->host_shadow_cap != CAP_ID_INVALID) (void)cap_drop(init->host_shadow_cap);
+	if (init->initial_shadow_cap != CAP_ID_INVALID) (void)cap_drop(init->initial_shadow_cap);
 	init->context_manager_cap = CAP_ID_INVALID;
 	init->host_environment_cap = CAP_ID_INVALID;
+	init->host_shadow_cap = CAP_ID_INVALID;
+	init->initial_shadow_cap = CAP_ID_INVALID;
 }
 
 enum supervisor_event_op {

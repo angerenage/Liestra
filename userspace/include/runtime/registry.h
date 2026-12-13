@@ -22,7 +22,8 @@ cap_id_t registry_get_capability(void);
 #define REGISTRY_ACQUIRE_CONTEXT_RIGHTS ((cap_rights_t)(REGISTRY_CONTEXT_PROOF_RIGHTS | CAP_DERIVE | CAP_DELEGATE))
 /* Publication is a separate authority, never inherited from discovery. */
 #define REGISTRY_PUBLICATION_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_WRITE | CAP_DERIVE))
-#define REGISTRY_PUBLICATION_FULL_RIGHTS ((cap_rights_t)(REGISTRY_PUBLICATION_RIGHTS | CAP_DELEGATE | CAP_REVOKE))
+#define REGISTRY_PUBLICATION_FULL_RIGHTS                                                                               \
+	((cap_rights_t)(REGISTRY_PUBLICATION_RIGHTS | CAP_ALLOCATE | CAP_DELEGATE | CAP_REVOKE))
 
 /* Take ownership of the optional global publication authority installed at startup. */
 syscall_status_t registry_set_publication_capability(cap_id_t capability);
@@ -242,6 +243,28 @@ struct registry_call_result registry_watch_in_context(cap_id_t context, const st
 
 /* Remove one registry watch owned by the calling process. */
 struct registry_call_result registry_unwatch(uint64_t subscription_id);
+
+/* Acquire a service handle using an explicit discovery grant and context. */
+struct registry_call_result registry_acquire_from(cap_id_t registry, cap_id_t context,
+		const struct registry_protocol_query* query, const char* service, struct registry_service_handle* out_handle);
+
+/* Enumerate using an explicit discovery grant and context. */
+struct registry_call_result registry_enumerate_from(cap_id_t registry, cap_id_t context,
+		const struct registry_protocol_query* query, uint64_t offset, uint64_t size,
+		struct registry_service_info* entries, uint64_t* out_returned, uint64_t* out_total);
+
+/* Browse using an explicit discovery grant and context. */
+struct registry_call_result registry_browse_from(cap_id_t registry, cap_id_t context, const char* namespace_path,
+		uint64_t offset, uint64_t size, struct registry_browse_entry* entries, uint64_t* out_returned,
+		uint64_t* out_total);
+
+/* Watch using an explicit discovery grant and context. */
+struct registry_call_result registry_watch_from(cap_id_t registry, cap_id_t context,
+		const struct registry_protocol_query* query, cap_id_t signal_capability, uint64_t* out_subscription_id,
+		uint64_t* out_counter);
+
+/* Unwatch using an explicit discovery grant. */
+struct registry_call_result registry_unwatch_from(cap_id_t registry, uint64_t subscription_id);
 
 /* Install the trusted Context Manager provider reference. Restricted to init. */
 struct registry_call_result registry_set_context_provider(cap_id_t manager);

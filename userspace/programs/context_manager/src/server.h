@@ -10,10 +10,13 @@
 struct context_record;
 struct environment_record;
 
-/* Single-threaded state, the server owns all root domain grants. */
+/* Catalogue state is serialized by the dispatcher/creation-worker lock. */
 struct context_manager {
 	channel_id_t endpoint;
 	cap_id_t root_domain;
+	cap_id_t shadow_allocator;
+	cap_id_t self;
+	process_id_t pid;
 	uint64_t next_id;
 	struct environment_record* environments;
 	bool advertised;
@@ -36,4 +39,4 @@ void context_manager_handle_event(struct context_manager* manager, const struct 
 void context_manager_destroy(struct context_manager* manager);
 
 /* Runs the context manager server. */
-int context_manager_server_run(process_id_t init_pid, cap_id_t root_domain, cap_id_t ready);
+int context_manager_server_run(process_id_t init_pid, cap_id_t root_domain, cap_id_t ready, cap_id_t shadow_allocator);

@@ -1,7 +1,11 @@
 registry_publication_include = include_directories('../include')
 
 registry_publication = static_library('registry_publication',
-	sources : files('registry.c', 'factory.c'),
+	sources : files(
+		'registry.c',
+		'factory.c',
+		'shadow.c',
+	),
 	c_args : userspace_c_args,
 	include_directories : [userspace_runtime_inc, registry_publication_include, include_directories('../../../runtime')],
 	pic : false,

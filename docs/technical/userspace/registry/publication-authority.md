@@ -1,6 +1,6 @@
 # Publication authority
 
-Discovery and global publication use distinct registry routing objects. Init receives the independent Global publication grant alongside discovery in the ready Signal and distributes it explicitly. No registry operation issues publication authority, the loader never implicitly inherits it.
+Discovery and global publication use distinct registry routing objects. Init receives the independent Global publication grant alongside discovery in the ready Signal and distributes it explicitly. The full bootstrap grant also carries `CAP_ALLOCATE`, only the Context Manager receives the restricted shadow allocator grant. Publication-only grants do not carry that right. No registry operation issues publication authority, the loader never implicitly inherits it.
 
 | Scope | Source authority |
 | --- | --- |

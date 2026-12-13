@@ -22,6 +22,12 @@ static bool context_valid(const struct registry_factory_job* job) {
 	       valid;
 }
 
+static bool bypass_valid(const struct registry_factory_job* job) {
+	bool valid = false;
+	return job->bypass_guard == CAP_ID_INVALID ||
+	       (process_validate_capability(job->self, job->bypass_guard, CAP_CALL, &valid) == SYSCALL_STATUS_OK && valid);
+}
+
 static enum registry_status factory_status(syscall_status_t status) {
 	if (status == SYSCALL_STATUS_UNAVAILABLE) return REGISTRY_STATUS_NOT_FOUND;
 	if (status == SYSCALL_STATUS_DENIED || status == SYSCALL_STATUS_BAD_ARGUMENT) return REGISTRY_STATUS_DENIED;
@@ -41,7 +47,7 @@ static void factory_worker(const struct registry_factory_job* job) {
 	size_t size = 0u;
 	bool invoked = false;
 
-	if (!grant_valid(job->authority_guard) || !context_valid(job)) goto done;
+	if (!grant_valid(job->authority_guard) || !context_valid(job) || !bypass_valid(job)) goto done;
 	if (cap_delegate(job->context, job->owner, REGISTRY_FACTORY_CONTEXT_RIGHTS, &request.context_cap) !=
 			SYSCALL_STATUS_OK)
 		goto done;
@@ -72,7 +78,7 @@ static void factory_worker(const struct registry_factory_job* job) {
 	if (status == REGISTRY_STATUS_OK && (call_status != SYSCALL_STATUS_OK || size != 0u))
 		status = REGISTRY_STATUS_RESOURCE_FAILURE;
 	if (status != REGISTRY_STATUS_OK) goto done;
-	if (!grant_valid(job->authority_guard) || !context_valid(job)) {
+	if (!grant_valid(job->authority_guard) || !context_valid(job) || !bypass_valid(job)) {
 		status = REGISTRY_STATUS_DENIED;
 		goto done;
 	}
@@ -80,6 +86,8 @@ static void factory_worker(const struct registry_factory_job* job) {
 		status = REGISTRY_STATUS_RESOURCE_FAILURE;
 		goto done;
 	}
+	/* Retraction below also covers revocation racing with result delegation. */
+	if (!bypass_valid(job)) status = REGISTRY_STATUS_DENIED;
 
 done:
 	if (status != REGISTRY_STATUS_OK && invoked) (void)cap_revoke(request.context_cap, 0u);
@@ -105,6 +113,7 @@ done:
 	if (replied != SYSCALL_STATUS_OK && delegated != CAP_ID_INVALID) (void)cap_revoke(delegated, 0u);
 	if (result != CAP_ID_INVALID) (void)cap_drop(result);
 	(void)cap_drop(job->factory);
+	if (job->bypass_guard != CAP_ID_INVALID) (void)cap_drop(job->bypass_guard);
 	__atomic_sub_fetch(&active_jobs, 1u, __ATOMIC_RELEASE);
 	thread_exit(0u);
 }

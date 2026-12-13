@@ -116,11 +116,17 @@ struct context_manager_cap_response {
 	cap_id_t capability;
 };
 
+struct context_manager_create_response {
+	cap_id_t capability;
+	cap_id_t shadow;
+};
+
 /* Bootstrap only (not an RPC): main receives init PID as argv[0], then the
- * full root domain grant and a ready Signal grant as application capabilities.
- * Ready payload arg0 is the manager grant; arg1 is the Host environment grant. */
+ * root domain, ready Signal and Registry shadow allocator application grants.
+ * Ready payload: manager, Host environment, Host shadow authority. */
 enum context_manager_startup_capability {
 	CONTEXT_MANAGER_STARTUP_ROOT_DOMAIN = 0u,
 	CONTEXT_MANAGER_STARTUP_READY,
+	CONTEXT_MANAGER_STARTUP_SHADOW_ALLOCATOR,
 	CONTEXT_MANAGER_STARTUP_CAPABILITY_COUNT,
 };

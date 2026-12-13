@@ -10,6 +10,8 @@
 struct registry_view {
 	environment_id_t environment;
 	context_id_t context;
+	uint64_t bypass;
+	cap_id_t bypass_cap;
 };
 
 struct registry_scope_key {
@@ -27,6 +29,7 @@ struct registry_factory_job {
 	cap_id_t factory;
 	cap_id_t advertised_factory;
 	cap_id_t authority_guard;
+	cap_id_t bypass_guard;
 	cap_rights_t rights;
 	bool privileged;
 	struct registry_service_info info;
@@ -87,9 +90,9 @@ enum registry_status registry_state_browse(const struct registry_view* view, con
 		uint64_t* out_total);
 
 /* Register a protocol watch and send its initial counter value. */
-enum registry_status registry_state_watch(process_id_t owner, const struct registry_view* view,
-		const struct registry_protocol_query* query, cap_id_t context_capability, cap_id_t signal_capability,
-		uint64_t* out_subscription_id, uint64_t* out_counter);
+enum registry_status registry_state_watch(process_id_t registry_pid, process_id_t owner,
+		const struct registry_view* view, const struct registry_protocol_query* query, cap_id_t context_capability,
+		cap_id_t signal_capability, uint64_t* out_subscription_id, uint64_t* out_counter);
 
 /* Prepare watch removal without changing state before reply acknowledgement. */
 enum registry_status registry_state_unwatch_prepare(

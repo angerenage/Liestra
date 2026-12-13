@@ -11,6 +11,7 @@
 #include <runtime/registry.h>
 
 #include "registry.h"
+#include "shadow.h"
 
 static channel_id_t registry_endpoint = CHANNEL_ID_INVALID;
 static process_id_t registry_pid = PROCESS_PID_INVALID;
@@ -28,7 +29,10 @@ static bool reply_request(
 
 static enum registry_status validate_context(
 		const struct cap_request* request, cap_id_t context, cap_rights_t rights, struct registry_view* view) {
-	return registry_context_resolve(registry_self_cap, context_provider_cap, request->caller, context, rights, view);
+	enum registry_status status =
+			registry_context_resolve(registry_self_cap, context_provider_cap, request->caller, context, rights, view);
+	if (status == REGISTRY_STATUS_OK && !registry_shadow_bind_view(request, view)) return REGISTRY_STATUS_DENIED;
+	return status;
 }
 
 static enum registry_status validate_scope(const struct cap_request* request, enum registry_scope scope,
@@ -62,7 +66,10 @@ static enum registry_status start_acquisition(const struct cap_request* request,
 	status = registry_state_select(registry_pid, &view, query, service, &job);
 	if (status == REGISTRY_STATUS_OK) {
 		status = registry_factory_start(&job);
-		if (status != REGISTRY_STATUS_OK) (void)cap_drop(job.factory);
+		if (status != REGISTRY_STATUS_OK) {
+			(void)cap_drop(job.factory);
+			if (job.bypass_guard != CAP_ID_INVALID) (void)cap_drop(job.bypass_guard);
+		}
 	}
 	if (status != REGISTRY_STATUS_OK) (void)cap_drop(context);
 	return status;
@@ -70,9 +77,18 @@ static enum registry_status start_acquisition(const struct cap_request* request,
 
 static bool dispatch_request(const struct cap_request* request, const void* data) {
 	const struct registry_request_header* header = data;
+	registry_shadow_prune();
 	bool publication = request->object_id == REGISTRY_GLOBAL_PUBLICATION_OBJECT_ID;
 	bool publication_op = header->op == REGISTRY_OP_ADVERTISE || header->op == REGISTRY_OP_WITHDRAW;
-	if ((publication && !publication_op) || (!publication && request->object_id != REGISTRY_SERVICE_OBJECT_ID))
+	if ((publication && header->op == REGISTRY_OP_CREATE_SHADOW) || registry_shadow_is_authority(request->object_id))
+		return registry_shadow_dispatch(request, data);
+	bool bypass = registry_shadow_is_bypass(request->object_id);
+	if (bypass && header->op != REGISTRY_OP_GET_INFO && header->op != REGISTRY_OP_ACQUIRE &&
+			header->op != REGISTRY_OP_ENUMERATE && header->op != REGISTRY_OP_BROWSE &&
+			header->op != REGISTRY_OP_WATCH && header->op != REGISTRY_OP_UNWATCH)
+		return reply_request(request->call_id, NULL, 0u, SYSCALL_STATUS_DENIED);
+	if ((publication && !publication_op) ||
+			(!publication && !bypass && request->object_id != REGISTRY_SERVICE_OBJECT_ID))
 		return reply_request(request->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 
 	switch (header->op) {
@@ -255,7 +271,8 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 			else if (!valid) response.status = REGISTRY_STATUS_DENIED;
 		}
 		if (response.status == REGISTRY_STATUS_OK)
-			response.status = registry_state_watch(request->caller,
+			response.status = registry_state_watch(registry_pid,
+					request->caller,
 					&view,
 					&watch->query,
 					watch->context_cap,
@@ -296,6 +313,8 @@ int registry_server_run(process_id_t expected_init_pid, cap_id_t ready_cap) {
 		struct registry_watch_request watch;
 		struct registry_unwatch_request unwatch;
 		struct registry_set_context_provider_request set_context_provider;
+		/* DERIVE and CREATE_BYPASS carry a variable-length selector union. */
+		uint8_t shadow_request[CAP_MAX_REQUEST_SIZE];
 	} buffer;
 	struct signal_send_response ready_response;
 	struct cap_request request;
@@ -316,6 +335,7 @@ int registry_server_run(process_id_t expected_init_pid, cap_id_t ready_cap) {
 	init_pid = expected_init_pid;
 	status = channel_create(&registry_endpoint, &activity);
 	if (status == SYSCALL_STATUS_OK && !registry_state_initialize(registry_endpoint, registry_self_cap)) return 1;
+	if (status == SYSCALL_STATUS_OK) registry_shadow_initialize(registry_endpoint, registry_pid, registry_self_cap);
 	if (status == SYSCALL_STATUS_OK)
 		status = cap_publish(registry_endpoint,
 				REGISTRY_SERVICE_OBJECT_ID,
@@ -352,7 +372,7 @@ int registry_server_run(process_id_t expected_init_pid, cap_id_t ready_cap) {
 			struct channel_event event;
 			status = channel_event_recv(registry_endpoint, &event, &received);
 			if (status != SYSCALL_STATUS_OK) return 1;
-			if (received) registry_state_handle_channel_event(&event);
+			if (received && !registry_shadow_handle_event(&event)) registry_state_handle_channel_event(&event);
 		} while (received);
 		struct signal_message message;
 		status = signal_wait(activity, &message);

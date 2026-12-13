@@ -7,6 +7,7 @@
 #include <criterion/criterion.h>
 
 #include "registry.h"
+#include "shadow.h"
 
 #define TEST_ENDPOINT 1u
 #define TEST_SELF 10u
@@ -72,6 +73,18 @@ syscall_status_t cap_unpublish(channel_id_t endpoint, uint64_t object_id) {
 	cr_assert_eq(endpoint, TEST_ENDPOINT);
 	cr_assert_gt(object_id, REGISTRY_GLOBAL_PUBLICATION_OBJECT_ID);
 	unpublish_calls++;
+	return SYSCALL_STATUS_OK;
+}
+
+syscall_status_t cap_unpublish_if_unused(channel_id_t endpoint, uint64_t object_id) {
+	return cap_unpublish(endpoint, object_id);
+}
+
+syscall_status_t channel_reply(cap_call_id_t call, const void* response, size_t size, syscall_status_t status) {
+	(void)call;
+	(void)response;
+	(void)size;
+	(void)status;
 	return SYSCALL_STATUS_OK;
 }
 
@@ -249,7 +262,8 @@ Test(registry_publication, late_global_publication_hides_local_without_fallback)
 Test(registry_publication, browsing_and_watches_do_not_expose_other_contexts) {
 	cr_assert(registry_state_initialize(TEST_ENDPOINT, TEST_SELF));
 	uint64_t id, counter, returned, total;
-	cr_assert_eq(registry_state_watch(TEST_CALLER, &bob, &query, 50u, 51u, &id, &counter), REGISTRY_STATUS_OK);
+	cr_assert_eq(registry_state_watch(TEST_REGISTRY_PID, TEST_CALLER, &bob, &query, 50u, 51u, &id, &counter),
+			REGISTRY_STATUS_OK);
 	cr_assert_eq(notifications, 1u);
 	cr_assert_eq(publish_scope(&local, 0u), REGISTRY_STATUS_OK);
 	cr_assert_eq(notifications, 1u);

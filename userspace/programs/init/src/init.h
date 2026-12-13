@@ -14,6 +14,8 @@ struct init_state {
 	cap_id_t registry_cap;
 	cap_id_t context_manager_cap;
 	cap_id_t host_environment_cap;
+	cap_id_t host_shadow_cap;
+	cap_id_t initial_shadow_cap;
 	uint32_t argc;
 	const char* argv_data;
 	size_t argv_size;

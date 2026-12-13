@@ -430,6 +430,7 @@ bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_pro
 	cap_id_t root_domain = CAP_ID_INVALID;
 	cap_id_t ready_cap = CAP_ID_INVALID;
 	cap_id_t context_cap = CAP_ID_INVALID;
+	cap_id_t context_shadow = CAP_ID_INVALID;
 	syscall_status_t status;
 	bool launched;
 
@@ -455,6 +456,10 @@ bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_pro
 			(struct program_capability_argument){.capability = root_domain, .rights = PROCESS_DOMAIN_FULL_RIGHTS};
 	capabilities[CONTEXT_MANAGER_STARTUP_READY] =
 			(struct program_capability_argument){.capability = ready_cap, .rights = CAP_SIGNAL};
+	capabilities[CONTEXT_MANAGER_STARTUP_SHADOW_ALLOCATOR] = (struct program_capability_argument){
+		.capability = registry_get_publication_capability(),
+		.rights = CAP_CALL | CAP_ALLOCATE,
+	};
 	launched = bootstrap_launch_internal(init,
 			"context_manager.elf",
 			"context manager",
@@ -475,11 +480,12 @@ bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_pro
 	status = signal_wait(ready_cap, &message);
 	(void)signal_destroy(ready_cap);
 	if (status != SYSCALL_STATUS_OK || message.sender != manager_pid || message.payload.args[0] == CAP_ID_INVALID ||
-			message.payload.args[1] == CAP_ID_INVALID)
+			message.payload.args[1] == CAP_ID_INVALID || message.payload.args[2] == CAP_ID_INVALID)
 		goto failed;
 	struct registry_call_result provider = registry_set_context_provider(message.payload.args[0]);
 	if (provider.status != REGISTRY_STATUS_OK || provider.transport_status != SYSCALL_STATUS_OK) goto failed;
-	status = environment_create_context(message.payload.args[1], "initial", CONTEXT_DEFAULT_RIGHTS, &context_cap);
+	status = environment_create_context(
+			message.payload.args[1], "initial", CONTEXT_DEFAULT_RIGHTS, &context_cap, &context_shadow);
 	if (status != SYSCALL_STATUS_OK) goto failed;
 	if (context_set_capability(context_cap) != SYSCALL_STATUS_OK) {
 		(void)context_set_capability(CAP_ID_INVALID);
@@ -487,6 +493,8 @@ bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_pro
 	}
 	init->context_manager_cap = message.payload.args[0];
 	init->host_environment_cap = message.payload.args[1];
+	init->host_shadow_cap = message.payload.args[2];
+	init->initial_shadow_cap = context_shadow;
 	return true;
 failed:
 	(void)process_kill(*out_process_cap, PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);

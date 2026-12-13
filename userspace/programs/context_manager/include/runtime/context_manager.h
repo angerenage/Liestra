@@ -4,15 +4,16 @@
 
 #include <protocol/context_manager.h>
 
-/* Creates an environment and returns its capability through out. */
-syscall_status_t context_manager_create_environment(cap_id_t manager, const char* name, cap_id_t* out);
+/* Creates an environment and returns its capability and shadow authority. */
+syscall_status_t context_manager_create_environment(
+		cap_id_t manager, const char* name, cap_id_t* out, cap_id_t* out_shadow);
 
 /* Retrieves metadata for an environment capability. */
 syscall_status_t environment_get_info(cap_id_t environment, struct environment_info* out);
 
-/* Creates a context within an environment and returns its capability. */
+/* Creates a context and returns its capability and shadow authority. */
 syscall_status_t environment_create_context(
-		cap_id_t environment, const char* name, cap_rights_t default_rights, cap_id_t* out);
+		cap_id_t environment, const char* name, cap_rights_t default_rights, cap_id_t* out, cap_id_t* out_shadow);
 
 /* Lists a page of context metadata from an environment. */
 syscall_status_t environment_list_contexts(

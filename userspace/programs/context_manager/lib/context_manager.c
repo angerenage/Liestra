@@ -33,12 +33,23 @@ static syscall_status_t grant_call(cap_id_t cap, const void* req, size_t size, c
 	return SYSCALL_STATUS_OK;
 }
 
-syscall_status_t context_manager_create_environment(cap_id_t manager, const char* name, cap_id_t* out) {
+static syscall_status_t create_call(cap_id_t cap, const void* req, size_t size, cap_id_t* out, cap_id_t* out_shadow) {
+	struct context_manager_create_response response = {0};
+	syscall_status_t status = fixed_call(cap, req, size, &response, sizeof(response));
+	if (status != SYSCALL_STATUS_OK) return status;
+	if (response.capability == CAP_ID_INVALID || response.shadow == CAP_ID_INVALID) return SYSCALL_STATUS_FAILED;
+	*out = response.capability;
+	*out_shadow = response.shadow;
+	return SYSCALL_STATUS_OK;
+}
+
+syscall_status_t context_manager_create_environment(
+		cap_id_t manager, const char* name, cap_id_t* out, cap_id_t* out_shadow) {
 	struct context_manager_create_environment_request req = {.header = {.op = CONTEXT_MANAGER_OP_CREATE_ENVIRONMENT}};
-	if (out == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
-	*out = CAP_ID_INVALID;
+	if (out == NULL || out_shadow == NULL || out == out_shadow) return SYSCALL_STATUS_BAD_ARGUMENT;
+	*out = *out_shadow = CAP_ID_INVALID;
 	if (!copy_name(req.name, name)) return SYSCALL_STATUS_BAD_ARGUMENT;
-	return grant_call(manager, &req, sizeof(req), out);
+	return create_call(manager, &req, sizeof(req), out, out_shadow);
 }
 
 syscall_status_t environment_get_info(cap_id_t environment, struct environment_info* out) {
@@ -47,16 +58,16 @@ syscall_status_t environment_get_info(cap_id_t environment, struct environment_i
 }
 
 syscall_status_t environment_create_context(
-		cap_id_t environment, const char* name, cap_rights_t default_rights, cap_id_t* out) {
+		cap_id_t environment, const char* name, cap_rights_t default_rights, cap_id_t* out, cap_id_t* out_shadow) {
 	struct environment_create_context_request req = {
 		.header = {.op = ENVIRONMENT_OP_CREATE_CONTEXT},
 		.default_rights = default_rights,
 	};
-	if (out == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
-	*out = CAP_ID_INVALID;
+	if (out == NULL || out_shadow == NULL || out == out_shadow) return SYSCALL_STATUS_BAD_ARGUMENT;
+	*out = *out_shadow = CAP_ID_INVALID;
 	if (!copy_name(req.name, name) || !rights_valid(default_rights, CONTEXT_FULL_RIGHTS))
 		return SYSCALL_STATUS_BAD_ARGUMENT;
-	return grant_call(environment, &req, sizeof(req), out);
+	return create_call(environment, &req, sizeof(req), out, out_shadow);
 }
 
 syscall_status_t environment_list_contexts(

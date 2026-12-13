@@ -15,8 +15,12 @@ static bool valid_result = true;
 static bool guard_live = true;
 static bool reply_fails;
 static bool revoke_on_finish;
+static bool use_bypass;
+static bool bypass_live = true;
+static bool revoke_bypass_on_finish;
+static bool revoke_bypass_on_delegate;
 static bool proof_dropped;
-static unsigned acquisitions, finishes, result_drops, revocations;
+static unsigned acquisitions, finishes, result_drops, revocations, bypass_drops;
 static struct registry_acquire_response delivered;
 
 syscall_status_t process_spawn_detached_thread(
@@ -41,9 +45,15 @@ syscall_status_t cap_valid(cap_id_t cap, bool* valid) {
 
 syscall_status_t process_validate_capability(cap_id_t self, cap_id_t cap, cap_rights_t rights, bool* valid) {
 	cr_assert_eq(self, 10u);
-	cr_assert_eq(cap, 20u);
-	cr_assert_eq(rights, REGISTRY_ACQUIRE_CONTEXT_RIGHTS);
-	*valid = true;
+	if (cap == 41u) {
+		cr_assert_eq(rights, CAP_CALL);
+		*valid = bypass_live;
+	}
+	else {
+		cr_assert_eq(cap, 20u);
+		cr_assert_eq(rights, REGISTRY_ACQUIRE_CONTEXT_RIGHTS);
+		*valid = true;
+	}
 	return SYSCALL_STATUS_OK;
 }
 
@@ -58,6 +68,7 @@ syscall_status_t cap_delegate(cap_id_t cap, process_id_t target, cap_rights_t ri
 		cr_assert_eq(target, 200u);
 		cr_assert_eq(rights, CAP_CALL);
 		*out = 51u;
+		if (revoke_bypass_on_delegate) bypass_live = false;
 	}
 	return SYSCALL_STATUS_OK;
 }
@@ -83,6 +94,7 @@ syscall_status_t cap_call(
 		*returned = 0u;
 		finishes++;
 		if (revoke_on_finish) guard_live = false;
+		if (revoke_bypass_on_finish) bypass_live = false;
 	}
 	return SYSCALL_STATUS_OK;
 }
@@ -101,6 +113,7 @@ syscall_status_t process_validate_delegated_capability(
 syscall_status_t cap_drop(cap_id_t cap) {
 	if (cap == 20u) proof_dropped = true;
 	else if (cap == 50u) result_drops++;
+	else if (cap == 41u) bypass_drops++;
 	else cr_assert_eq(cap, 30u);
 	return SYSCALL_STATUS_OK;
 }
@@ -128,6 +141,7 @@ static void run(void) {
 		.factory = 30u,
 		.advertised_factory = 31u,
 		.authority_guard = 40u,
+		.bypass_guard = use_bypass ? 41u : CAP_ID_INVALID,
 		.owner = 100u,
 		.target = 200u,
 		.rights = CAP_CALL,
@@ -167,4 +181,46 @@ Test(registry_factory, retracts_result_on_failed_reply) {
 	run();
 	cr_assert_eq(revocations, 1u);
 	cr_assert_eq(result_drops, 1u);
+}
+
+Test(registry_factory, accepts_live_bypass) {
+	use_bypass = true;
+	run();
+	cr_assert_eq(delivered.status, REGISTRY_STATUS_OK);
+	cr_assert_eq(delivered.handle.capability, 51u);
+	cr_assert_eq(bypass_drops, 1u);
+	cr_assert_eq(revocations, 0u);
+}
+
+Test(registry_factory, rejects_bypass_revoked_before_invocation) {
+	use_bypass = true;
+	bypass_live = false;
+	run();
+	cr_assert_eq(delivered.status, REGISTRY_STATUS_DENIED);
+	cr_assert_eq(delivered.handle.capability, CAP_ID_INVALID);
+	cr_assert_eq(acquisitions, 0u);
+	cr_assert_eq(finishes, 0u);
+	cr_assert_eq(bypass_drops, 1u);
+}
+
+Test(registry_factory, rejects_bypass_revoked_during_invocation) {
+	use_bypass = true;
+	revoke_bypass_on_finish = true;
+	run();
+	cr_assert_eq(delivered.status, REGISTRY_STATUS_DENIED);
+	cr_assert_eq(delivered.handle.capability, CAP_ID_INVALID);
+	cr_assert_eq(finishes, 1u);
+	cr_assert_eq(result_drops, 1u);
+	cr_assert_eq(bypass_drops, 1u);
+}
+
+Test(registry_factory, retracts_result_when_bypass_revoked_during_delegation) {
+	use_bypass = true;
+	revoke_bypass_on_delegate = true;
+	run();
+	cr_assert_eq(delivered.status, REGISTRY_STATUS_DENIED);
+	cr_assert_eq(delivered.handle.capability, CAP_ID_INVALID);
+	cr_assert_eq(revocations, 1u);
+	cr_assert_eq(result_drops, 1u);
+	cr_assert_eq(bypass_drops, 1u);
 }

@@ -8,7 +8,9 @@
 #include <system/process.h>
 #include <system/process_domain.h>
 #include <system/signal.h>
+#include <system/thread.h>
 #include <runtime/registry_publication.h>
+#include <runtime/registry_shadow.h>
 
 #define CONTEXT_MANAGER_PROTOCOL_VERSION_MAJOR 1u
 #define CONTEXT_MANAGER_PROTOCOL_VERSION_MINOR 0u
@@ -22,16 +24,30 @@ static const struct registry_service_selector manager_selector = {
 
 struct context_record {
 	struct context_info info;
+	uint64_t shadow_object;
 	bool published;
 	struct context_record* next;
 };
 
 struct environment_record {
 	struct environment_info info;
+	uint64_t shadow_object;
 	cap_id_t domain;
 	struct context_record* contexts;
 	struct environment_record* next;
 };
+
+/* The Registry may be synchronously querying this dispatcher. Creation workers
+ * never hold the state lock while making a Registry call. */
+static bool state_locked;
+
+static void state_lock(void) {
+	while (__atomic_test_and_set(&state_locked, __ATOMIC_ACQUIRE)) __asm__ volatile("" ::: "memory");
+}
+
+static void state_unlock(void) {
+	__atomic_clear(&state_locked, __ATOMIC_RELEASE);
+}
 
 static bool copy_name(char* out, const char* name) {
 	const char* end = memchr(name, '\0', CONTEXT_MANAGER_NAME_MAX + 1u);
@@ -91,8 +107,10 @@ static void free_environment(struct context_manager* manager, struct environment
 	while (env->contexts != NULL) {
 		struct context_record* ctx = env->contexts;
 		env->contexts = ctx->next;
+		if (ctx->shadow_object != 0u) (void)cap_unpublish(manager->endpoint, ctx->shadow_object);
 		free(ctx);
 	}
+	if (env->shadow_object != 0u) (void)cap_unpublish(manager->endpoint, env->shadow_object);
 	if (env->domain != CAP_ID_INVALID && env->domain != manager->root_domain) (void)cap_drop(env->domain);
 	free(env);
 }
@@ -178,13 +196,117 @@ syscall_status_t context_manager_advertise(struct context_manager* manager) {
 	return cap_drop(service_cap);
 }
 
+struct shadow_creation_job {
+	struct context_manager* manager;
+	channel_id_t endpoint;
+	cap_id_t allocator;
+	cap_id_t anchor;
+	cap_id_t grant;
+	cap_call_id_t call;
+	process_id_t caller;
+	environment_id_t parent;
+	struct environment_record* environment;
+	struct context_record* context;
+};
+
+/* An anchor is a separate Context Manager object derived from the exact initial scope grant.
+ * Retaining it in the Registry cannot keep the scope's ordinary grants alive. */
+static syscall_status_t publish_shadow_anchor(
+		struct context_manager* manager, cap_id_t grant, uint64_t* object, cap_id_t* anchor) {
+	*object = allocate_id(manager);
+	if (*object == 0u) return SYSCALL_STATUS_FAILED;
+	syscall_status_t status = cap_publish(
+			manager->endpoint, *object, manager->pid, REGISTRY_SHADOW_ANCHOR_RIGHTS | CAP_DELEGATE, grant, anchor);
+	if (status != SYSCALL_STATUS_OK) *object = 0u;
+	return status;
+}
+
+static void shadow_creation_worker(const struct shadow_creation_job* job) {
+	bool environment = job->environment != NULL;
+	environment_id_t env_id = environment ? job->environment->info.id : job->parent;
+	context_id_t ctx_id = environment ? CONTEXT_ID_INVALID : job->context->info.id;
+	uint64_t object = environment ? env_id : ctx_id;
+	uint64_t anchor_object = environment ? job->environment->shadow_object : job->context->shadow_object;
+	struct context_manager_create_response response = {.capability = job->grant};
+	struct registry_call_result result = registry_create_shadow(job->allocator,
+			environment ? REGISTRY_SCOPE_ENVIRONMENT : REGISTRY_SCOPE_CONTEXT,
+			env_id,
+			ctx_id,
+			job->caller,
+			job->anchor,
+			&response.shadow);
+	/* The dispatcher owns all list mutations, including worker completion. A
+	 * not-yet-replied creation is not exposed by list_contexts(). */
+	state_lock();
+	struct context_manager* manager = job->manager;
+	struct environment_record* parent = environment ? NULL : find_environment(manager, env_id);
+	bool valid = false;
+	bool commit = result.status == REGISTRY_STATUS_OK && manager->endpoint == job->endpoint &&
+	              (environment || parent != NULL) && cap_valid(job->anchor, &valid) == SYSCALL_STATUS_OK && valid;
+	if (commit) {
+		if (environment) {
+			job->environment->next = manager->environments;
+			manager->environments = job->environment;
+		}
+		else {
+			job->context->next = parent->contexts;
+			parent->contexts = job->context;
+			parent->info.context_count++;
+		}
+		commit = channel_reply(job->call, &response, sizeof(response), SYSCALL_STATUS_OK) == SYSCALL_STATUS_OK;
+		if (!commit && !environment) {
+			parent->contexts = job->context->next;
+			parent->info.context_count--;
+		}
+	}
+	else (void)channel_reply(job->call, NULL, 0u, SYSCALL_STATUS_FAILED);
+	if (!commit) {
+		(void)cap_unpublish(job->endpoint, object);
+		(void)cap_unpublish(job->endpoint, anchor_object);
+		if (environment) {
+			job->environment->shadow_object = 0u;
+			free_environment(manager, job->environment);
+		}
+		else free(job->context);
+	}
+	(void)cap_drop(job->anchor);
+	state_unlock();
+	thread_exit(0u);
+}
+
+static syscall_status_t start_shadow_creation(struct context_manager* manager, const struct cap_request* call,
+		cap_id_t grant, struct environment_record* environment, struct context_record* context,
+		environment_id_t parent) {
+	struct shadow_creation_job job = {
+		.manager = manager,
+		.endpoint = manager->endpoint,
+		.allocator = manager->shadow_allocator,
+		.grant = grant,
+		.call = call->call_id,
+		.caller = call->caller,
+		.parent = parent,
+		.environment = environment,
+		.context = context
+	};
+	uint64_t* object = environment != NULL ? &environment->shadow_object : &context->shadow_object;
+	syscall_status_t status = publish_shadow_anchor(manager, grant, object, &job.anchor);
+	if (status != SYSCALL_STATUS_OK) return status;
+	status = process_spawn_detached_thread(
+			manager->self, (uintptr_t)shadow_creation_worker, &job, sizeof(job), NULL, 0u);
+	if (status != SYSCALL_STATUS_OK) {
+		(void)cap_unpublish(manager->endpoint, *object);
+		*object = 0u;
+	}
+	return status;
+}
+
 static void create_environment(struct context_manager* manager, const struct cap_request* call, const void* data) {
 	struct context_manager_create_environment_request req;
 	struct process_domain_info info;
 	struct environment_record* env;
 	cap_id_t grant = CAP_ID_INVALID;
 	syscall_status_t status;
-	if (!require(call, CAP_ALLOCATE, sizeof(req), sizeof(struct context_manager_cap_response))) return;
+	if (!require(call, CAP_ALLOCATE, sizeof(req), sizeof(struct context_manager_create_response))) return;
 	memcpy(&req, data, sizeof(req));
 	env = calloc(1u, sizeof(*env));
 	if (env == NULL) {
@@ -208,13 +330,9 @@ static void create_environment(struct context_manager* manager, const struct cap
 	status =
 			cap_publish(manager->endpoint, env->info.id, call->caller, ENVIRONMENT_FULL_RIGHTS, CAP_ID_INVALID, &grant);
 	if (status != SYSCALL_STATUS_OK) goto failed;
-	env->next = manager->environments;
-	manager->environments = env;
-	if (!reply_grant(call, grant)) {
-		(void)cap_unpublish(manager->endpoint, env->info.id);
-		free_environment(manager, env);
-	}
-	return;
+	status = start_shadow_creation(manager, call, grant, env, NULL, ENVIRONMENT_ID_INVALID);
+	if (status == SYSCALL_STATUS_OK) return;
+	(void)cap_unpublish(manager->endpoint, env->info.id);
 failed:
 	free_environment(manager, env);
 	reply(call, status);
@@ -225,7 +343,7 @@ static void create_context(struct context_manager* manager, struct environment_r
 	struct environment_create_context_request req;
 	struct context_record* ctx;
 	cap_id_t grant = CAP_ID_INVALID;
-	if (!require(call, CAP_ALLOCATE | CAP_DERIVE, sizeof(req), sizeof(struct context_manager_cap_response))) return;
+	if (!require(call, CAP_ALLOCATE | CAP_DERIVE, sizeof(req), sizeof(struct context_manager_create_response))) return;
 	memcpy(&req, data, sizeof(req));
 	if (!rights_valid(req.default_rights, CONTEXT_FULL_RIGHTS)) {
 		reply(call, SYSCALL_STATUS_BAD_ARGUMENT);
@@ -259,14 +377,11 @@ static void create_context(struct context_manager* manager, struct environment_r
 		return;
 	}
 	ctx->published = true;
-	ctx->next = env->contexts;
-	env->contexts = ctx;
-	env->info.context_count++;
-	if (!reply_grant(call, grant)) {
+	status = start_shadow_creation(manager, call, grant, NULL, ctx, env->info.id);
+	if (status != SYSCALL_STATUS_OK) {
 		(void)cap_unpublish(manager->endpoint, ctx->info.id);
-		env->contexts = ctx->next;
-		env->info.context_count--;
 		free(ctx);
+		reply(call, SYSCALL_STATUS_FAILED);
 	}
 }
 
@@ -421,23 +536,53 @@ void context_manager_destroy(struct context_manager* manager) {
 	}
 	(void)cap_unpublish(manager->endpoint, CONTEXT_MANAGER_OBJECT_ID);
 	if (manager->root_domain != CAP_ID_INVALID) (void)cap_drop(manager->root_domain);
+	if (manager->shadow_allocator != CAP_ID_INVALID) (void)cap_drop(manager->shadow_allocator);
+	if (manager->self != CAP_ID_INVALID) (void)cap_drop(manager->self);
 	*manager = (struct context_manager){0};
 }
 
-int context_manager_server_run(process_id_t init_pid, cap_id_t root_domain, cap_id_t ready) {
-	struct context_manager manager = {0};
+int context_manager_server_run(process_id_t init_pid, cap_id_t root_domain, cap_id_t ready, cap_id_t shadow_allocator) {
+	/* Workers can complete concurrently with shutdown. Keep the storage valid
+	 * until process teardown, and clear it under the state lock. */
+	static struct context_manager manager;
+	struct self_info self = {0};
 	channel_id_t endpoint = CHANNEL_ID_INVALID;
 	cap_id_t activity = CAP_ID_INVALID;
 	cap_id_t manager_cap = CAP_ID_INVALID;
 	cap_id_t host_cap = CAP_ID_INVALID;
+	cap_id_t host_shadow = CAP_ID_INVALID;
+	cap_id_t host_anchor = CAP_ID_INVALID;
 	static uint8_t buffer[CAP_MAX_REQUEST_SIZE];
 	struct signal_send_response response;
 	if (channel_create(&endpoint, &activity) != SYSCALL_STATUS_OK) goto failed_init;
 	if (context_manager_initialize(&manager, endpoint, root_domain, init_pid, &manager_cap, &host_cap) !=
 			SYSCALL_STATUS_OK)
 		goto failed_init;
-	if (context_manager_advertise(&manager) != SYSCALL_STATUS_OK) goto failed;
-	if (signal_send(ready, manager_cap, host_cap, 0u, 0u, SIGNAL_SEND_FLAG_NONE, &response) != SYSCALL_STATUS_OK)
+	manager.shadow_allocator = shadow_allocator;
+	shadow_allocator = CAP_ID_INVALID;
+	if (process_self_info(&self) != SYSCALL_STATUS_OK) goto failed;
+	manager.self = self.self_cap;
+	manager.pid = self.pid;
+	if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
+	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
+	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
+	if (manager.self == CAP_ID_INVALID || manager.pid == PROCESS_PID_INVALID) goto failed;
+	/* Host is created before init installs the trusted Context Manager provider.
+	 * The allocation RPC never calls back into this provider. */
+	if (publish_shadow_anchor(&manager, host_cap, &manager.environments->shadow_object, &host_anchor) !=
+			SYSCALL_STATUS_OK)
+		goto failed;
+	struct registry_call_result shadow = registry_create_shadow(manager.shadow_allocator,
+			REGISTRY_SCOPE_ENVIRONMENT,
+			CONTEXT_MANAGER_HOST_ENVIRONMENT_ID,
+			CONTEXT_ID_INVALID,
+			init_pid,
+			host_anchor,
+			&host_shadow);
+	(void)cap_drop(host_anchor);
+	if (shadow.status != REGISTRY_STATUS_OK || context_manager_advertise(&manager) != SYSCALL_STATUS_OK) goto failed;
+	if (signal_send(ready, manager_cap, host_cap, host_shadow, 0u, SIGNAL_SEND_FLAG_NONE, &response) !=
+			SYSCALL_STATUS_OK)
 		goto failed;
 	(void)cap_drop(ready);
 	ready = CAP_ID_INVALID;
@@ -446,20 +591,31 @@ int context_manager_server_run(process_id_t init_pid, cap_id_t root_domain, cap_
 		do {
 			struct cap_request call;
 			if (channel_recv(endpoint, &call, buffer, sizeof(buffer), &received) != SYSCALL_STATUS_OK) goto failed;
-			if (received) context_manager_dispatch(&manager, &call, buffer);
+			if (received) {
+				state_lock();
+				context_manager_dispatch(&manager, &call, buffer);
+				state_unlock();
+			}
 		} while (received);
 		do {
 			struct channel_event event;
 			if (channel_event_recv(endpoint, &event, &received) != SYSCALL_STATUS_OK) goto failed;
-			if (received) context_manager_handle_event(&manager, &event);
+			if (received) {
+				state_lock();
+				context_manager_handle_event(&manager, &event);
+				state_unlock();
+			}
 		} while (received);
 		struct signal_message message;
 		if (signal_wait(activity, &message) != SYSCALL_STATUS_OK) goto failed;
 	}
 failed:
+	state_lock();
 	context_manager_destroy(&manager);
+	state_unlock();
 	root_domain = CAP_ID_INVALID;
 failed_init:
+	if (shadow_allocator != CAP_ID_INVALID) (void)cap_drop(shadow_allocator);
 	if (root_domain != CAP_ID_INVALID) (void)cap_drop(root_domain);
 	if (ready != CAP_ID_INVALID) (void)cap_drop(ready);
 	if (endpoint != CHANNEL_ID_INVALID) (void)channel_destroy(endpoint);

@@ -26,3 +26,13 @@ context_manager_elf = executable('context_manager.elf',
 )
 
 userspace_programs += context_manager_elf
+
+if get_option('tests')
+	hosted_test_suites += [{
+		'name': 'context_manager_creation',
+		'sources': files('test/creation.c', 'src/server.c'),
+		'include_directories': [include_directories('../../include', 'src'), registry_publication_include],
+		'link_target': 'base',
+		'suites': ['unit', 'userspace'],
+	}]
+endif

@@ -7,6 +7,8 @@
 #include <system/process.h>
 #include <system/signal.h>
 
+#include "shadow.h"
+
 struct registry_advertisement {
 	struct registry_service_selector selector;
 	uint32_t minor;
@@ -29,6 +31,7 @@ struct registry_state_watch {
 	struct registry_view view;
 	cap_id_t context_capability;
 	cap_id_t signal_capability;
+	cap_id_t bypass_guard;
 	uint64_t liveness_object_id;
 	uint64_t counter;
 	struct registry_state_watch* next;
@@ -70,7 +73,7 @@ bool registry_publication_allows_global(uint64_t object_id, cap_rights_t rights)
 	       (rights & REGISTRY_PUBLICATION_RIGHTS) == REGISTRY_PUBLICATION_RIGHTS;
 }
 
-static uint64_t registry_state_allocate_object_id(void) {
+uint64_t registry_state_allocate_object_id(void) {
 	if (next_object_id == 0u || next_object_id == UINT64_MAX) return 0u;
 	return next_object_id++;
 }
@@ -210,14 +213,40 @@ static bool scope_visible(const struct registry_scope_key* scope, const struct r
 	}
 }
 
-static bool advertisement_visible(const struct registry_advertisement* ad, const struct registry_view* view) {
-	if (!scope_visible(&ad->scope, view)) return false;
-	for (const struct registry_advertisement* other = advertisements; other != NULL; other = other->next) {
-		int comparison = selector_compare(&other->selector, &ad->selector);
-		if (comparison > 0) break;
-		if (comparison == 0 && other->scope.scope < ad->scope.scope && scope_visible(&other->scope, view)) return false;
+static bool same_identity(const struct registry_service_selector* a, const struct registry_service_selector* b) {
+	return strcmp(a->namespace_path, b->namespace_path) == 0 && strcmp(a->protocol, b->protocol) == 0 &&
+	       strcmp(a->service, b->service) == 0;
+}
+
+static bool candidate_visible(const struct registry_advertisement* ad, const struct registry_view* view) {
+	return scope_visible(&ad->scope, view) && registry_shadow_scope_visible(view, &ad->scope, &ad->selector);
+}
+
+/* Resolve the versionless identity first. A local major revision masks all
+ * broader revisions, even if the requested major or minor is not provided. */
+static int winning_scope(const struct registry_service_selector* selector, const struct registry_view* view,
+		const struct registry_advertisement* extra, const struct registry_advertisement* omit) {
+	bool present[3] = {false};
+	for (const struct registry_advertisement* ad = advertisements; ad != NULL; ad = ad->next) {
+		if (ad != omit && same_identity(selector, &ad->selector) && candidate_visible(ad, view))
+			present[ad->scope.scope] = true;
 	}
-	return true;
+	if (extra != NULL && same_identity(selector, &extra->selector) && candidate_visible(extra, view))
+		present[extra->scope.scope] = true;
+	int winner = present[REGISTRY_SCOPE_GLOBAL] ? REGISTRY_SCOPE_GLOBAL : -1;
+	bool environment_allows = registry_shadow_allows(REGISTRY_SCOPE_ENVIRONMENT, view, selector);
+	if (present[REGISTRY_SCOPE_ENVIRONMENT] && (winner < 0 || environment_allows)) winner = REGISTRY_SCOPE_ENVIRONMENT;
+	/* An environment's policy also bounds substitutions of Global services
+	 * by its contexts. Contexts may independently shadow Environment services. */
+	if (present[REGISTRY_SCOPE_CONTEXT] &&
+			(winner < 0 || (registry_shadow_allows(REGISTRY_SCOPE_CONTEXT, view, selector) &&
+								   (!present[REGISTRY_SCOPE_GLOBAL] || environment_allows))))
+		winner = REGISTRY_SCOPE_CONTEXT;
+	return winner;
+}
+
+static bool advertisement_visible(const struct registry_advertisement* ad, const struct registry_view* view) {
+	return candidate_visible(ad, view) && winning_scope(&ad->selector, view, NULL, NULL) == (int)ad->scope.scope;
 }
 
 static bool advertisement_same(const struct registry_advertisement* ad, uint32_t minor, cap_id_t capability,
@@ -233,23 +262,37 @@ static void remove_watch(struct registry_state_watch** cursor) {
 	(void)cap_unpublish(registry_endpoint, removed->liveness_object_id);
 	(void)cap_drop(removed->signal_capability);
 	(void)cap_drop(removed->context_capability);
+	if (removed->bypass_guard != CAP_ID_INVALID) (void)cap_drop(removed->bypass_guard);
 	free(removed);
 }
 
-static void notify_watches(const struct registry_advertisement* old_ad, const struct registry_advertisement* new_ad) {
+static void notify_watches(const struct registry_advertisement* old_ad, const struct registry_advertisement* new_ad,
+		const struct registry_scope_key* policy_scope) {
 	struct registry_state_watch** cursor = &watches;
 
 	while (*cursor != NULL) {
 		struct registry_state_watch* watch = *cursor;
 		bool valid = false;
-		/* An incompatible broader revision can also hide or reveal a local entry. */
-		bool matches = (old_ad != NULL && advertisement_visible(old_ad, &watch->view) &&
-							   query_matches_protocol(&watch->query, old_ad)) ||
-		               (new_ad != NULL && advertisement_visible(new_ad, &watch->view) &&
-							   query_matches_protocol(&watch->query, new_ad));
+		bool matches = policy_scope != NULL && scope_visible(policy_scope, &watch->view);
+		const struct registry_advertisement* changed = new_ad != NULL ? new_ad : old_ad;
+		if (changed != NULL && strcmp(watch->query.namespace_path, changed->selector.namespace_path) == 0 &&
+				strcmp(watch->query.protocol, changed->selector.protocol) == 0) {
+			int before = winning_scope(&changed->selector, &watch->view, old_ad, new_ad);
+			int after = winning_scope(&changed->selector, &watch->view, NULL, NULL);
+			matches = before != after ||
+			          (old_ad != NULL && candidate_visible(old_ad, &watch->view) &&
+							  before == (int)old_ad->scope.scope && query_matches_protocol(&watch->query, old_ad)) ||
+			          (new_ad != NULL && candidate_visible(new_ad, &watch->view) && after == (int)new_ad->scope.scope &&
+							  query_matches_protocol(&watch->query, new_ad));
+		}
 
-		if (process_validate_capability(
-					registry_self, watch->context_capability, REGISTRY_CONTEXT_PROOF_RIGHTS, &valid) !=
+		if (!registry_shadow_view_valid(&watch->view) ||
+				(watch->bypass_guard != CAP_ID_INVALID &&
+						(process_validate_capability(registry_self, watch->bypass_guard, CAP_CALL, &valid) !=
+										SYSCALL_STATUS_OK ||
+								!valid)) ||
+				process_validate_capability(
+						registry_self, watch->context_capability, REGISTRY_CONTEXT_PROOF_RIGHTS, &valid) !=
 						SYSCALL_STATUS_OK ||
 				!valid || cap_valid(watch->signal_capability, &valid) != SYSCALL_STATUS_OK || !valid) {
 			remove_watch(cursor);
@@ -270,6 +313,10 @@ static void notify_watches(const struct registry_advertisement* old_ad, const st
 	}
 }
 
+void registry_state_shadow_changed(const struct registry_scope_key* scope) {
+	notify_watches(NULL, NULL, scope);
+}
+
 static void prune_dead_advertisements(void) {
 	struct registry_advertisement** cursor = &advertisements;
 
@@ -285,7 +332,7 @@ static void prune_dead_advertisements(void) {
 		(void)cap_unpublish(registry_endpoint, ad->liveness_object_id);
 		(void)cap_unpublish(registry_endpoint, ad->authority_object_id);
 		(void)cap_drop(ad->capability);
-		notify_watches(ad, NULL);
+		notify_watches(ad, NULL, NULL);
 		free(ad);
 	}
 }
@@ -311,11 +358,8 @@ enum registry_status registry_state_advertise_prepare(process_id_t registry_pid,
 	if (status != SYSCALL_STATUS_OK) return REGISTRY_STATUS_RESOURCE_FAILURE;
 	if (!valid) return REGISTRY_STATUS_DENIED;
 	prune_dead_advertisements();
-	for (const struct registry_advertisement* ad = advertisements; ad != NULL; ad = ad->next) {
-		if (selector_compare(&ad->selector, selector) == 0 && ad->scope.scope < scope->scope &&
-				scope_visible(&ad->scope, &scope->view))
-			return REGISTRY_STATUS_CONFLICT;
-	}
+	const struct registry_advertisement candidate = {.selector = *selector, .scope = *scope};
+	if (winning_scope(selector, &scope->view, &candidate, NULL) != (int)scope->scope) return REGISTRY_STATUS_CONFLICT;
 	cursor = &advertisements;
 	while (*cursor != NULL && advertisement_compare(*cursor, selector, scope) < 0) cursor = &(*cursor)->next;
 	struct registry_advertisement* current = NULL;
@@ -380,7 +424,7 @@ void registry_state_advertise_finish(struct registry_advertise_transaction* tran
 		(void)cap_unpublish(registry_endpoint, current->authority_object_id);
 	}
 	*transaction->cursor = replacement;
-	notify_watches(current, replacement);
+	notify_watches(current, replacement, NULL);
 	free(current);
 	free(transaction);
 }
@@ -416,7 +460,7 @@ void registry_state_withdraw_finish(struct registry_withdraw_transaction* transa
 		*transaction->cursor = removed->next;
 		(void)cap_unpublish(registry_endpoint, removed->liveness_object_id);
 		(void)cap_unpublish(registry_endpoint, removed->authority_object_id);
-		notify_watches(removed, NULL);
+		notify_watches(removed, NULL, NULL);
 		free(removed);
 	}
 	free(transaction);
@@ -439,13 +483,22 @@ enum registry_status registry_state_select(process_id_t registry_pid, const stru
 	prune_dead_advertisements();
 	for (const struct registry_advertisement* ad = advertisements; ad != NULL; ad = ad->next) {
 		if (!query_matches_protocol(query, ad) || strcmp(service, ad->selector.service) != 0 ||
-				!scope_visible(&ad->scope, view))
+				!advertisement_visible(ad, view))
 			continue;
 		if (!query_matches(query, ad)) return REGISTRY_STATUS_NOT_FOUND;
 		cap_rights_t rights = job->privileged ? job->rights : ad->client_rights;
 		if ((ad->registry_rights & (rights | CAP_DELEGATE)) != (rights | CAP_DELEGATE)) return REGISTRY_STATUS_DENIED;
 		if (cap_delegate(ad->capability, registry_pid, CAP_CALL, &job->factory) != SYSCALL_STATUS_OK)
 			return REGISTRY_STATUS_RESOURCE_FAILURE;
+		/* Like a watch, an asynchronous acquisition retains a same-object child
+		 * of the exact bypass grant, not merely the policy or routing object. */
+		job->bypass_guard = CAP_ID_INVALID;
+		if (view->bypass != 0u &&
+				cap_delegate(view->bypass_cap, registry_pid, CAP_CALL, &job->bypass_guard) != SYSCALL_STATUS_OK) {
+			(void)cap_drop(job->factory);
+			job->factory = CAP_ID_INVALID;
+			return REGISTRY_STATUS_DENIED;
+		}
 		job->rights = rights;
 		job->owner = ad->owner;
 		job->advertised_factory = ad->capability;
@@ -580,9 +633,9 @@ enum registry_status registry_state_browse(const struct registry_view* view, con
 	return status;
 }
 
-enum registry_status registry_state_watch(process_id_t owner, const struct registry_view* view,
-		const struct registry_protocol_query* query, cap_id_t context_capability, cap_id_t signal_capability,
-		uint64_t* out_subscription_id, uint64_t* out_counter) {
+enum registry_status registry_state_watch(process_id_t registry_pid, process_id_t owner,
+		const struct registry_view* view, const struct registry_protocol_query* query, cap_id_t context_capability,
+		cap_id_t signal_capability, uint64_t* out_subscription_id, uint64_t* out_counter) {
 	struct registry_state_watch* watch;
 	struct signal_send_response response;
 	bool valid = false;
@@ -607,7 +660,15 @@ enum registry_status registry_state_watch(process_id_t owner, const struct regis
 		.counter = 1u,
 		.next = watches,
 	};
+	/* Retain a same-object child of the exact bypass grant. A normal drop
+	 * preserves the watch, full revocation removes its authority. */
+	if (view->bypass != 0u &&
+			cap_delegate(view->bypass_cap, registry_pid, CAP_CALL, &watch->bypass_guard) != SYSCALL_STATUS_OK) {
+		free(watch);
+		return REGISTRY_STATUS_DENIED;
+	}
 	if (!publish_liveness_object(owner, &watch->liveness_object_id)) {
+		if (watch->bypass_guard != CAP_ID_INVALID) (void)cap_drop(watch->bypass_guard);
 		free(watch);
 		return REGISTRY_STATUS_RESOURCE_FAILURE;
 	}
@@ -670,7 +731,7 @@ void registry_state_handle_channel_event(const struct channel_event* event) {
 		(void)cap_unpublish(registry_endpoint, removed->liveness_object_id);
 		(void)cap_unpublish(registry_endpoint, removed->authority_object_id);
 		(void)cap_drop(removed->capability);
-		notify_watches(removed, NULL);
+		notify_watches(removed, NULL, NULL);
 		free(removed);
 		return;
 	}
