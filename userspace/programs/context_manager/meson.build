@@ -1,0 +1,27 @@
+context_manager_include = include_directories('include')
+
+context_manager_client = static_library('context_manager_client',
+	sources : files('lib/context_manager.c'),
+	c_args : userspace_c_args,
+	include_directories : [userspace_runtime_inc, context_manager_include],
+	pic : false,
+	install : false,
+)
+
+context_manager_dep = declare_dependency(
+	include_directories : context_manager_include,
+	link_with : context_manager_client,
+)
+
+context_manager_elf = executable('context_manager.elf',
+	sources : files('src/main.c', 'src/server.c'),
+	c_args : userspace_c_args,
+	include_directories : userspace_inc,
+	link_whole : userspace_crt,
+	link_with : userspace_link_libs,
+	link_args : userspace_link_args,
+	install : false,
+	link_depends : files(userspace_linker_file),
+)
+
+userspace_programs += context_manager_elf

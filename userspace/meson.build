@@ -167,6 +167,7 @@ subdir('programs/uname')
 subdir('programs/free')
 subdir('programs/shell')
 subdir('programs/registry')
+subdir('programs/context_manager')
 subdir('programs/init')
 subdir('programs/bootfs')
 subdir('programs/acpi_parser')
@@ -224,6 +225,7 @@ keyboard_azerty_layout = configure_file(
 userspace_boot_programs = [
 	init_elf,
 	registry_elf,
+	context_manager_elf,
 	vfs_elf,
 	bootfs_elf,
 	loader_elf,
