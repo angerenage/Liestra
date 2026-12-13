@@ -208,6 +208,15 @@ static bool setters_drop_replaced_grants_once(void) {
 	if (context_set_capability(CAP_ID_INVALID) != SYSCALL_STATUS_OK || context_get_capability() != CAP_ID_INVALID ||
 			drop_count(13u) != 1u)
 		return false;
+	if (registry_set_publication_capability(14u) != SYSCALL_STATUS_OK || registry_get_publication_capability() != 14u)
+		return false;
+	if (registry_set_publication_capability(15u) != SYSCALL_STATUS_OK || registry_get_publication_capability() != 15u ||
+			drop_count(14u) != 1u)
+		return false;
+	if (registry_set_publication_capability(15u) != SYSCALL_STATUS_OK || drop_count(15u) != 0u) return false;
+	if (registry_set_publication_capability(CAP_ID_INVALID) != SYSCALL_STATUS_OK ||
+			registry_get_publication_capability() != CAP_ID_INVALID || drop_count(15u) != 1u)
+		return false;
 	return true;
 }
 

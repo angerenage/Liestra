@@ -319,6 +319,10 @@ static void binding_launch(struct device_server* server, struct dm_driver_bindin
 			.capability = server->supervisor.stderr_cap,
 			.rights = CAP_CALL | CAP_WRITE,
 		};
+		capv[PROCESS_STARTUP_CAP_REGISTRY_PUBLICATION] = (struct program_capability_argument){
+			.capability = registry_get_publication_capability(),
+			.rights = REGISTRY_PUBLICATION_RIGHTS,
+		};
 		capv[PROCESS_STARTUP_CAP_COUNT + DEVICE_DRIVER_CAPABILITY_DEVICE] = (struct program_capability_argument){
 			.capability = binding->device->manager_cap,
 			.rights = CAP_CALL | CAP_READ | CAP_MANAGE,

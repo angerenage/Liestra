@@ -38,6 +38,7 @@ enum runtime_startup_result runtime_startup_unpack(
 	out_arguments->stdout_cap = capabilities[PROCESS_STARTUP_CAP_STDOUT];
 	out_arguments->stderr_cap = capabilities[PROCESS_STARTUP_CAP_STDERR];
 	out_arguments->working_directory_cap = capabilities[PROCESS_STARTUP_CAP_WORKING_DIRECTORY];
+	out_arguments->registry_publication_cap = capabilities[PROCESS_STARTUP_CAP_REGISTRY_PUBLICATION];
 	out_arguments->capc = startup->capc - PROCESS_STARTUP_CAP_COUNT;
 	out_arguments->capv = out_arguments->capc == 0u ? NULL : capabilities + PROCESS_STARTUP_CAP_COUNT;
 	if (startup->argc == 0u) {

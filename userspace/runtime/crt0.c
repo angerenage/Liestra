@@ -51,7 +51,8 @@ void _start(const struct process_startup_info* startup) {
 	}
 	if (display_set_standard_streams(arguments.stdin_cap, arguments.stdout_cap, arguments.stderr_cap) !=
 					SYSCALL_STATUS_OK ||
-			filesystem_set_working_directory(arguments.working_directory_cap) != SYSCALL_STATUS_OK) {
+			filesystem_set_working_directory(arguments.working_directory_cap) != SYSCALL_STATUS_OK ||
+			registry_set_publication_capability(arguments.registry_publication_cap) != SYSCALL_STATUS_OK) {
 		exit(PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);
 	}
 

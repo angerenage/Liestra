@@ -166,6 +166,11 @@ enum device_manager_launch_result device_manager_launch(const struct init_state*
 						.capability = output_cap,
 						.rights = CAP_CALL | CAP_WRITE,
 					},
+			[PROCESS_STARTUP_CAP_REGISTRY_PUBLICATION] =
+					{
+						.capability = registry_get_publication_capability(),
+						.rights = REGISTRY_PUBLICATION_RIGHTS | CAP_DELEGATE,
+					},
 			[PROCESS_STARTUP_CAP_COUNT + DEVICE_MANAGER_CAPABILITY_ACPI] =
 					{
 						.capability = acpi_cap,

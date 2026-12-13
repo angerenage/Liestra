@@ -403,6 +403,7 @@ Test(loader_lifecycle, malformed_successful_run_cleans_returned_and_startup_gran
 		{.capability = 2u, .rights = CAP_WRITE},
 		{.capability = 3u, .rights = CAP_WRITE},
 		{.capability = 4u, .rights = CAP_READ},
+		{.capability = 5u, .rights = REGISTRY_PUBLICATION_RIGHTS},
 	};
 	struct program_run_result result;
 

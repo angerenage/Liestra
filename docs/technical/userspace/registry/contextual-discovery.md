@@ -1,6 +1,6 @@
 # Contextual discovery
 
-The registry still stores one global catalogue in this revision. Discovery is now an operation performed with a context grant, not an implicit property of the calling process. Visibility scopes, scoped publication and factories are not yet implemented, an authenticated context currently sees the global catalogue.
+The registry still stores one global catalogue in this revision. Discovery is an operation performed with a context grant, not an implicit property of the calling process. [Global publication](publication-authority.md) requires its own authority. Environment and Context publication will use existing environment and context grants directly when scoped factory advertisements and their visibility projections are implemented.
 
 ## Bootstrap and provider identity
 
@@ -20,4 +20,4 @@ A successful watch transfers its delegated context grant and Signal grant to the
 
 ## Remaining work
 
-Publication authorization and scope filtering, factory calls and authorized shadowing are separate changes. The existing direct advertisements remain global and existing providers continue to use their current publication interfaces.
+Scoped factory advertisements, scope filtering, factory calls and authorized shadowing are separate changes. The existing direct advertisements remain global and require the Global publication authority.

@@ -11,7 +11,7 @@ The registry must start before programs that use the ordinary runtime discovery 
 3. Launch `registry.elf` with init's PID as its only argument and the delegated Signal as its only application capability.
 4. Wait synchronously on the local Signal.
 5. Require the Signal sender to equal the PID returned for the launched registry process.
-6. Store the capability ID from payload word zero in `init_state.registry_cap` and install it through `registry_set_capability()`.
+6. Store the discovery capability ID from payload word zero in `init_state.registry_cap` and install it through `registry_set_capability()`. Install the separate Global publication grant from payload word one through `registry_set_publication_capability()`.
 7. Retain the registry process capability for the init supervisor.
 
 `main()` in `userspace/programs/registry/src/main.c` validates this exact argument and capability shape. The authenticated Signal sender check prevents another process from completing init's handshake with an arbitrary capability ID.
@@ -30,9 +30,9 @@ The registry process itself receives no registry capability during bootstrap. It
 
 The provider is single threaded. Its loop drains all pending `channel_recv()` requests, handles channel lifecycle events for owner-liveness objects, then blocks in `signal_wait()` on channel activity.
 
-Each received `struct cap_request` must target the registry object, include `CAP_CALL`, and contain at least a `registry_request_header`. `dispatch_request()` then requires the exact request structure size and enough response capacity for the selected operation. Unknown operations and malformed framing receive `SYSCALL_STATUS_BAD_ARGUMENT` without a registry protocol response.
+Each received `struct cap_request` must target the registry service or a publication authority object, include `CAP_CALL`, and contain at least a `registry_request_header`. `dispatch_request()` then requires the exact request structure size and enough response capacity for the selected operation. Unknown operations and malformed framing receive `SYSCALL_STATUS_BAD_ARGUMENT` without a registry protocol response.
 
-`CAP_CALL` is the only registry-capability right checked for ordinary operations. Advertisement ownership, withdrawal, and watch removal use the authenticated caller PID. `REGISTRY_OP_GRANT` and `REGISTRY_OP_SET_CONTEXT_PROVIDER` add an explicit caller-PID check against init. Discovery also validates a delegated context grant as described in [contextual discovery](contextual-discovery.md).
+Discovery and watch removal use the ordinary registry object. Direct advertisement and withdrawal require the Global publication authority and use the authenticated caller PID for ownership checks. `REGISTRY_OP_GRANT` and `REGISTRY_OP_SET_CONTEXT_PROVIDER` add an explicit caller-PID check against init. Discovery also validates a delegated context grant as described in [contextual discovery](contextual-discovery.md). See [publication authority](publication-authority.md) for issuance and lifetime.
 
 Well-framed operations return transport status `SYSCALL_STATUS_OK` and place an `enum registry_status` in the response. `call_fixed()` in `userspace/runtime/registry.c` requires the response byte count to equal the fixed response size. Enumeration and browsing validate their variable response sizes separately.
 

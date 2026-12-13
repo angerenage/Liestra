@@ -13,13 +13,17 @@ struct registry_unwatch_transaction;
 /* Bind registry state to the server channel used for watch-owner liveness objects. */
 bool registry_state_initialize(channel_id_t endpoint, cap_id_t self);
 
+/* Direct grants can only be advertised through a global publication authority. */
+bool registry_publication_allows_direct(uint64_t object_id, cap_rights_t rights);
+
 /* Verify a context grant delegated by the caller and issued by the trusted provider. */
 enum registry_status registry_context_validate(cap_id_t self, cap_id_t provider, process_id_t caller, cap_id_t context);
 
 /* Prepare an advertisement change without publishing it before reply acknowledgement. */
 enum registry_status registry_state_advertise_prepare(process_id_t registry_pid, process_id_t owner,
-		const struct registry_service_selector* selector, uint32_t minor, cap_id_t capability,
-		cap_rights_t client_rights, struct registry_advertise_transaction** out_transaction);
+		cap_id_t publication, const struct registry_service_selector* selector, uint32_t minor, cap_id_t capability,
+		cap_rights_t registry_rights, cap_rights_t client_rights,
+		struct registry_advertise_transaction** out_transaction);
 
 /* Commit an acknowledged advertisement change or discard it after reply rejection. */
 void registry_state_advertise_finish(struct registry_advertise_transaction* transaction, bool commit);

@@ -16,6 +16,7 @@ struct runtime_startup_arguments {
 	cap_id_t stdout_cap;
 	cap_id_t stderr_cap;
 	cap_id_t working_directory_cap;
+	cap_id_t registry_publication_cap;
 	size_t capc;
 	const cap_id_t* capv;
 };

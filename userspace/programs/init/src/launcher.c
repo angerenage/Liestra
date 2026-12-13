@@ -165,7 +165,7 @@ static syscall_status_t install_input_stream(
 static bool bootstrap_launch_internal(const struct init_state* init, const char* module_name, const char* description,
 		size_t argc, const char* const argv[], size_t capability_count,
 		const struct program_capability_argument capabilities[], enum bootstrap_input_source input_source,
-		bool delegatable_output, process_id_t* out_pid, cap_id_t* out_process_cap) {
+		bool delegatable_output, bool global_publication, process_id_t* out_pid, cap_id_t* out_process_cap) {
 	struct module_provider_resolve_response module = {.cap = CAP_ID_INVALID};
 	struct loader_load_response loaded;
 	struct process_info_response process_info;
@@ -304,6 +304,16 @@ static bool bootstrap_launch_internal(const struct init_state* init, const char*
 	startup_capabilities[PROCESS_STARTUP_CAP_STDIN] = input_stream_cap;
 	startup_capabilities[PROCESS_STARTUP_CAP_STDOUT] = output_stream_cap;
 	startup_capabilities[PROCESS_STARTUP_CAP_STDERR] = output_stream_cap;
+	if (global_publication) {
+		status = cap_delegate(registry_get_publication_capability(),
+				process_info.pid,
+				REGISTRY_PUBLICATION_RIGHTS,
+				&startup_capabilities[PROCESS_STARTUP_CAP_REGISTRY_PUBLICATION]);
+		if (status != SYSCALL_STATUS_OK) {
+			printf("init: %s publication authority delegation failed: %u\n", description, (unsigned)status);
+			goto fail;
+		}
+	}
 	for (size_t i = 0u; i < capability_count; i++) {
 		if (capabilities[i].capability == CAP_ID_INVALID) continue;
 		status = cap_delegate(capabilities[i].capability,
@@ -381,6 +391,7 @@ bool bootstrap_launch_registry(struct init_state* init, cap_id_t* out_process_ca
 			&capability,
 			BOOTSTRAP_INPUT_NONE,
 			false,
+			false,
 			&registry_pid,
 			out_process_cap);
 	if (!launched) {
@@ -389,13 +400,17 @@ bool bootstrap_launch_registry(struct init_state* init, cap_id_t* out_process_ca
 	}
 	status = signal_wait(ready_cap, &message);
 	(void)signal_destroy(ready_cap);
-	if (status != SYSCALL_STATUS_OK || message.sender != registry_pid || message.payload.args[0] == CAP_ID_INVALID) {
+	if (status != SYSCALL_STATUS_OK || message.sender != registry_pid || message.payload.args[0] == CAP_ID_INVALID ||
+			message.payload.args[1] == CAP_ID_INVALID) {
 		(void)process_kill(*out_process_cap, PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);
 		(void)process_wait(*out_process_cap, NULL);
 		*out_process_cap = CAP_ID_INVALID;
 		return false;
 	}
-	if (registry_set_capability(message.payload.args[0]) != SYSCALL_STATUS_OK) {
+	if (registry_set_capability(message.payload.args[0]) != SYSCALL_STATUS_OK ||
+			registry_set_publication_capability(message.payload.args[1]) != SYSCALL_STATUS_OK) {
+		(void)registry_set_capability(CAP_ID_INVALID);
+		(void)registry_set_publication_capability(CAP_ID_INVALID);
 		(void)process_kill(*out_process_cap, PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);
 		(void)process_wait(*out_process_cap, NULL);
 		*out_process_cap = CAP_ID_INVALID;
@@ -449,6 +464,7 @@ bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_pro
 			capabilities,
 			BOOTSTRAP_INPUT_NONE,
 			false,
+			true,
 			&manager_pid,
 			out_process_cap);
 	(void)cap_drop(root_domain);
@@ -491,6 +507,7 @@ bool bootstrap_launch(const struct init_state* init, const char* module_name, co
 			capabilities,
 			BOOTSTRAP_INPUT_NONE,
 			false,
+			true,
 			NULL,
 			out_process_cap);
 }
@@ -507,6 +524,7 @@ bool bootstrap_launch_terminal_session(const struct init_state* init, const char
 			capabilities,
 			BOOTSTRAP_INPUT_TERMINAL,
 			false,
+			true,
 			NULL,
 			out_process_cap);
 }
@@ -523,6 +541,7 @@ bool bootstrap_launch_interactive(const struct init_state* init, const char* mod
 			capabilities,
 			BOOTSTRAP_INPUT_TTY_SESSION,
 			true,
+			false,
 			NULL,
 			out_process_cap);
 }
@@ -555,7 +574,7 @@ static syscall_status_t acquire_output_stream(
 static bool installed_launch_internal(const struct init_state* init, const char* file_name, const char* description,
 		size_t argc, const char* const argv[], size_t capability_count,
 		const struct program_capability_argument capabilities[], enum bootstrap_input_source input_source,
-		bool delegatable_output, cap_id_t* out_process_cap) {
+		bool delegatable_output, bool global_publication, cap_id_t* out_process_cap) {
 	const struct registry_protocol_query vfs_query = {
 		.namespace_path = VFS_NAMESPACE,
 		.protocol = VFS_PROTOCOL_NAME,
@@ -644,6 +663,14 @@ static bool installed_launch_internal(const struct init_state* init, const char*
 		.rights = TERMINAL_OUTPUT_RIGHTS | (delegatable_output ? CAP_DELEGATE : 0u),
 	};
 	capv[PROCESS_STARTUP_CAP_STDERR] = capv[PROCESS_STARTUP_CAP_STDOUT];
+	if (global_publication) {
+		cap_id_t publication = registry_get_publication_capability();
+		if (publication == CAP_ID_INVALID) goto cleanup;
+		capv[PROCESS_STARTUP_CAP_REGISTRY_PUBLICATION] = (struct program_capability_argument){
+			.capability = publication,
+			.rights = REGISTRY_PUBLICATION_RIGHTS,
+		};
+	}
 	for (size_t index = 0u; index < capability_count; index++)
 		capv[PROCESS_STARTUP_CAP_COUNT + index] = capabilities[index];
 	status = program_run(&loaded, argc, argv, PROCESS_STARTUP_CAP_COUNT + capability_count, capv, &running);
@@ -685,6 +712,7 @@ bool installed_launch(const struct init_state* init, const char* file_name, cons
 			capabilities,
 			BOOTSTRAP_INPUT_NONE,
 			false,
+			true,
 			out_process_cap);
 }
 
@@ -700,6 +728,7 @@ bool installed_launch_terminal_session(const struct init_state* init, const char
 			capabilities,
 			BOOTSTRAP_INPUT_TERMINAL,
 			false,
+			true,
 			out_process_cap);
 }
 
@@ -715,5 +744,6 @@ bool installed_launch_interactive(const struct init_state* init, const char* fil
 			capabilities,
 			BOOTSTRAP_INPUT_TTY_SESSION,
 			true,
+			false,
 			out_process_cap);
 }

@@ -10,7 +10,7 @@ This page explains the two executable entry paths and image membership. Continue
 
 The ordinary `_start()` in `userspace/runtime/crt0.c` clears BSS, validates `struct process_startup_info`, installs the registry and context capabilities, initializes the heap, unpacks arguments and capabilities, installs standard streams and the working directory, then calls `main()`.
 
-The first four startup capability slots are standard input, output, error, and working directory. Remaining capabilities become `capv`. Argument strings stay in the copied startup block while the runtime allocates the `argv` pointer array.
+The first five startup capability slots are standard input, output, error, working directory, and optional registry publication authority. Remaining capabilities become `capv`. Argument strings stay in the copied startup block while the runtime allocates the `argv` pointer array.
 
 Returning from `main()` calls `process_exit()`. Invalid startup data and runtime initialization failure use reserved system exit codes.
 

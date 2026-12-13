@@ -4,7 +4,7 @@ An advertisement is a `struct registry_advertisement` in `userspace/programs/reg
 
 ## Advertising a service
 
-`registry_advertise_with_rights()` in `userspace/runtime/registry.c` performs these steps:
+`registry_advertise_with_rights()` in `userspace/runtime/registry.c` uses the installed [Global publication authority](publication-authority.md) and performs these steps:
 
 1. Require nonzero client rights and registry rights containing both the client mask and `CAP_DELEGATE`.
 2. Obtain the registry PID through `REGISTRY_OP_GET_INFO`, or use the process-local cached result.
@@ -14,9 +14,9 @@ An advertisement is a `struct registry_advertisement` in `userspace/programs/reg
 
 `registry_advertise()` uses `client_rights | CAP_DELEGATE` as the registry rights. Providers that need the registry to retain broader authority use the explicit form. The terminal service, for example, retains `CAP_MANAGE` in the registry grant while advertising a smaller client mask.
 
-The server takes ownership from `cap_request.caller`, not from request data. `registry_state_advertise_prepare()` verifies that the capability is valid for the registry process. It also performs a temporary delegation back to the registry with the advertised client mask. This requires the retained grant to hold `CAP_DELEGATE` and every advertised client right. The temporary grant is dropped before state changes. Invalid or insufficient grants are rejected instead of creating records that later acquisition cannot use. A new selector also receives a private non-callable liveness object published to the authenticated owner.
+The server takes ownership from `cap_request.caller`, not from request data. `registry_state_advertise_prepare()` verifies the exact live direct delegation from that caller to the registry process. It also performs a temporary delegation back to the registry with the advertised client mask. This requires the retained grant to hold `CAP_DELEGATE` and every advertised client right. The temporary grant is dropped before state changes. Invalid or insufficient grants are rejected instead of creating records that later acquisition cannot use. A new selector also receives a private non-callable liveness object published to the authenticated owner. Every advertisement is additionally guarded by a registry-owned liveness object derived from the exact publication grant.
 
-An existing selector owned by another PID returns `REGISTRY_STATUS_CONFLICT`. The same owner may replace its record. An exact repeat of minor version, capability ID, and rights is idempotent. A change remains detached from the advertisement list until the response is accepted by `channel_reply()`. Acknowledgement commits the prepared record, retains the existing owner-liveness object during replacement, releases a displaced service grant, and notifies watches. Reply rejection discards the prepared record and leaves the prior advertisement unchanged.
+An existing selector owned by another PID returns `REGISTRY_STATUS_CONFLICT`. The same owner may replace its record. An exact repeat of minor version, capability ID, rights and publication grant is idempotent. A change remains detached from the advertisement list until the response is accepted by `channel_reply()`. Acknowledgement commits the prepared record, retains the existing owner-liveness object during replacement, replaces the publication guard, releases a displaced service grant, and notifies watches. Reply rejection discards the prepared record and its new guard, leaving the prior advertisement unchanged.
 
 ## Acquiring a service
 

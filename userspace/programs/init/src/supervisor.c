@@ -1316,6 +1316,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			switch (event.process) {
 			case SUPERVISED_REGISTRY:
 				(void)registry_set_capability(CAP_ID_INVALID);
+				(void)registry_set_publication_capability(CAP_ID_INVALID);
 				init->registry_cap = CAP_ID_INVALID;
 				registry_restart_pending = false;
 				registry_watches_ready = false;

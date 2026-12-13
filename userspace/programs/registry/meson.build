@@ -24,5 +24,12 @@ if get_option('tests')
 		'include_directories': [include_directories('../../include', 'src'), context_manager_include],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
+	},
+	{
+		'name': 'registry_publication',
+		'sources': files('test/publication.c', 'src/registry.c'),
+		'include_directories': include_directories('../../include', 'src'),
+		'link_target': 'base',
+		'suites': ['unit', 'userspace'],
 	}]
 endif

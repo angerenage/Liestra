@@ -32,6 +32,10 @@ static enum registry_status validate_context(const struct cap_request* request, 
 
 static bool dispatch_request(const struct cap_request* request, const void* data) {
 	const struct registry_request_header* header = data;
+	bool publication = request->object_id == REGISTRY_GLOBAL_PUBLICATION_OBJECT_ID;
+	bool publication_op = header->op == REGISTRY_OP_ADVERTISE || header->op == REGISTRY_OP_WITHDRAW;
+	if ((publication && !publication_op) || (!publication && request->object_id != REGISTRY_SERVICE_OBJECT_ID))
+		return reply_request(request->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 
 	switch (header->op) {
 	case REGISTRY_OP_GET_INFO: {
@@ -71,13 +75,17 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 		bool replied;
 		if (request->request_size != sizeof(*advertise) || request->response_capacity < sizeof(response))
 			return reply_request(request->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
-		response.status = registry_state_advertise_prepare(registry_pid,
-				request->caller,
-				&advertise->selector,
-				advertise->minor,
-				advertise->capability,
-				advertise->client_rights,
-				&transaction);
+		response.status = REGISTRY_STATUS_DENIED;
+		if (registry_publication_allows_direct(request->object_id, request->rights))
+			response.status = registry_state_advertise_prepare(registry_pid,
+					request->caller,
+					request->cap_id,
+					&advertise->selector,
+					advertise->minor,
+					advertise->capability,
+					advertise->registry_rights,
+					advertise->client_rights,
+					&transaction);
 		replied = reply_request(request->call_id, &response, sizeof(response), SYSCALL_STATUS_OK);
 		registry_state_advertise_finish(transaction, replied && response.status == REGISTRY_STATUS_OK);
 		return replied;
@@ -89,7 +97,9 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 		bool replied;
 		if (request->request_size != sizeof(*withdraw) || request->response_capacity < sizeof(response))
 			return reply_request(request->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
-		response.status = registry_state_withdraw_prepare(request->caller, &withdraw->selector, &transaction);
+		response.status = REGISTRY_STATUS_DENIED;
+		if (request->object_id == REGISTRY_GLOBAL_PUBLICATION_OBJECT_ID && (request->rights & CAP_WRITE) != 0u)
+			response.status = registry_state_withdraw_prepare(request->caller, &withdraw->selector, &transaction);
 		replied = reply_request(request->call_id, &response, sizeof(response), SYSCALL_STATUS_OK);
 		registry_state_withdraw_finish(transaction, replied && response.status == REGISTRY_STATUS_OK);
 		return replied;
@@ -249,6 +259,7 @@ int registry_server_run(process_id_t expected_init_pid, cap_id_t ready_cap) {
 	struct self_info self;
 	cap_id_t activity = CAP_ID_INVALID;
 	cap_id_t registry_cap = CAP_ID_INVALID;
+	cap_id_t global_publication = CAP_ID_INVALID;
 	bool received;
 	syscall_status_t status;
 
@@ -270,7 +281,15 @@ int registry_server_run(process_id_t expected_init_pid, cap_id_t ready_cap) {
 				CAP_ID_INVALID,
 				&registry_cap);
 	if (status == SYSCALL_STATUS_OK)
-		status = signal_send(ready_cap, registry_cap, 0u, 0u, 0u, SIGNAL_SEND_FLAG_NONE, &ready_response);
+		status = cap_publish(registry_endpoint,
+				REGISTRY_GLOBAL_PUBLICATION_OBJECT_ID,
+				expected_init_pid,
+				REGISTRY_PUBLICATION_FULL_RIGHTS,
+				CAP_ID_INVALID,
+				&global_publication);
+	if (status == SYSCALL_STATUS_OK)
+		status = signal_send(
+				ready_cap, registry_cap, global_publication, 0u, 0u, SIGNAL_SEND_FLAG_NONE, &ready_response);
 	if (status != SYSCALL_STATUS_OK) return 1;
 	(void)cap_drop(ready_cap);
 
@@ -280,8 +299,7 @@ int registry_server_run(process_id_t expected_init_pid, cap_id_t ready_cap) {
 			status = channel_recv(registry_endpoint, &request, &buffer, sizeof(buffer), &received);
 			if (status != SYSCALL_STATUS_OK) return 1;
 			if (received) {
-				if (request.object_id != REGISTRY_SERVICE_OBJECT_ID || (request.rights & CAP_CALL) == 0u ||
-						request.request_size < sizeof(buffer.header)) {
+				if ((request.rights & CAP_CALL) == 0u || request.request_size < sizeof(buffer.header)) {
 					(void)reply_request(request.call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 				}
 				else (void)dispatch_request(&request, &buffer);

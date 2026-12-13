@@ -9,6 +9,7 @@
 #include <runtime/registry.h>
 
 static cap_id_t registry_cap = CAP_ID_INVALID;
+static cap_id_t publication_cap = CAP_ID_INVALID;
 static cap_id_t cached_registry_cap = CAP_ID_INVALID;
 static process_id_t cached_registry_pid = PROCESS_PID_INVALID;
 static size_t registry_users;
@@ -82,6 +83,16 @@ cap_id_t registry_get_capability(void) {
 	capability = registry_cap;
 	registry_unlock();
 	return capability;
+}
+
+syscall_status_t registry_set_publication_capability(cap_id_t capability) {
+	cap_id_t previous = __atomic_exchange_n(&publication_cap, capability, __ATOMIC_ACQ_REL);
+	if (previous == CAP_ID_INVALID || previous == capability) return SYSCALL_STATUS_OK;
+	return cap_drop(previous);
+}
+
+cap_id_t registry_get_publication_capability(void) {
+	return __atomic_load_n(&publication_cap, __ATOMIC_ACQUIRE);
 }
 
 #ifdef RUNTIME_CAPABILITY_STATE_TEST
@@ -224,6 +235,13 @@ struct registry_call_result registry_set_context_provider(cap_id_t manager) {
 
 struct registry_call_result registry_advertise_with_rights(const struct registry_service_selector* selector,
 		uint32_t minor, cap_id_t service_capability, cap_rights_t registry_rights, cap_rights_t client_rights) {
+	return registry_advertise_with_authority(
+			registry_get_publication_capability(), selector, minor, service_capability, registry_rights, client_rights);
+}
+
+struct registry_call_result registry_advertise_with_authority(cap_id_t publication,
+		const struct registry_service_selector* selector, uint32_t minor, cap_id_t service_capability,
+		cap_rights_t registry_rights, cap_rights_t client_rights) {
 	struct registry_advertise_request request = {.header = {.op = REGISTRY_OP_ADVERTISE}};
 	struct registry_response response;
 	struct registry_call_result result;
@@ -235,6 +253,7 @@ struct registry_call_result registry_advertise_with_rights(const struct registry
 	if (selector == NULL || service_capability == CAP_ID_INVALID || client_rights == 0u ||
 			(registry_rights & (client_rights | CAP_DELEGATE)) != (client_rights | CAP_DELEGATE))
 		return local_error(REGISTRY_STATUS_INVALID_ARGUMENT, SYSCALL_STATUS_BAD_ARGUMENT);
+	if (publication == CAP_ID_INVALID) return local_error(REGISTRY_STATUS_DENIED, SYSCALL_STATUS_OK);
 	result = registry_get_pid(&registry_pid, &held_registry_cap);
 	if (result.status != REGISTRY_STATUS_OK) return result;
 	status = cap_delegate(service_capability, registry_pid, registry_rights, &delegated);
@@ -245,8 +264,9 @@ struct registry_call_result registry_advertise_with_rights(const struct registry
 	request.selector = *selector;
 	request.minor = minor;
 	request.capability = delegated;
+	request.registry_rights = registry_rights;
 	request.client_rights = client_rights;
-	result = call_fixed_cap(held_registry_cap, &request, sizeof(request), &response, sizeof(response));
+	result = call_fixed_cap(publication, &request, sizeof(request), &response, sizeof(response));
 	registry_use_end();
 	if (result.status == REGISTRY_STATUS_OK) result.status = response.status;
 	if (result.status != REGISTRY_STATUS_OK) (void)cap_revoke(delegated, 0u);
@@ -260,13 +280,19 @@ struct registry_call_result registry_advertise(const struct registry_service_sel
 }
 
 struct registry_call_result registry_withdraw(const struct registry_service_selector* selector) {
+	return registry_withdraw_with_authority(registry_get_publication_capability(), selector);
+}
+
+struct registry_call_result registry_withdraw_with_authority(
+		cap_id_t publication, const struct registry_service_selector* selector) {
 	struct registry_withdraw_request request = {.header = {.op = REGISTRY_OP_WITHDRAW}};
 	struct registry_response response;
 	struct registry_call_result result;
 
 	if (selector == NULL) return local_error(REGISTRY_STATUS_INVALID_ARGUMENT, SYSCALL_STATUS_BAD_ARGUMENT);
+	if (publication == CAP_ID_INVALID) return local_error(REGISTRY_STATUS_DENIED, SYSCALL_STATUS_OK);
 	request.selector = *selector;
-	result = call_fixed(&request, sizeof(request), &response, sizeof(response));
+	result = call_fixed_cap(publication, &request, sizeof(request), &response, sizeof(response));
 	if (result.status == REGISTRY_STATUS_OK) result.status = response.status;
 	return result;
 }

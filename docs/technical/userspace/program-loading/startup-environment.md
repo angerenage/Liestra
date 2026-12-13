@@ -26,7 +26,7 @@ Failure before `main()` exits with `PROCESS_EXIT_SYSTEM_INVALID_STARTUP` or `PRO
 3. Install `startup->registry_cap` and `startup->context_cap` in the runtime.
 4. Initialize the userspace heap.
 5. Call `runtime_startup_unpack()`.
-6. Install standard streams and the working-directory capability.
+6. Install standard streams, the working-directory capability and the optional publication authority.
 7. Call `main(argc, argv, capc, capv)`.
 8. Free the allocated `argv` pointer vector and exit with `main()`'s result.
 
@@ -34,7 +34,7 @@ The startup bytes themselves reside on the new main thread's user stack. Argumen
 
 ## Positional capabilities
 
-The first four startup capability slots have fixed meanings:
+The first five startup capability slots have fixed meanings:
 
 | Slot | Runtime destination |
 |---|---|
@@ -42,8 +42,9 @@ The first four startup capability slots have fixed meanings:
 | `PROCESS_STARTUP_CAP_STDOUT` | standard output Stream |
 | `PROCESS_STARTUP_CAP_STDERR` | standard error Stream |
 | `PROCESS_STARTUP_CAP_WORKING_DIRECTORY` | raw filesystem directory |
+| `PROCESS_STARTUP_CAP_REGISTRY_PUBLICATION` | optional registry publication authority |
 
-Invalid IDs represent unavailable resources. `runtime_startup_unpack()` removes these four slots from the `capv` passed to `main()` while preserving invalid application slots and their order.
+Invalid IDs represent unavailable resources. `runtime_startup_unpack()` removes these five slots from the `capv` passed to `main()` while preserving invalid application slots and their order. Publication authority is transferred only through an explicitly populated slot, not inherited by the loader.
 
 The unpacker requires `capv` to start immediately after the header. Arguments must start immediately after the capability array and consume the remaining bytes. `argc` must fit `int`. These checks prevent offsets from describing overlapping or unvalidated startup data.
 

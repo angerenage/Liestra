@@ -14,8 +14,20 @@ syscall_status_t registry_set_capability(cap_id_t registry_cap);
 cap_id_t registry_get_capability(void);
 
 #define REGISTRY_SERVICE_OBJECT_ID 1u
+#define REGISTRY_GLOBAL_PUBLICATION_OBJECT_ID 2u
+
 /* Rights on a context grant delegated to the registry for discovery. */
 #define REGISTRY_CONTEXT_PROOF_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_READ))
+
+/* Publication is a separate authority, never inherited from discovery. */
+#define REGISTRY_PUBLICATION_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_WRITE | CAP_DERIVE))
+#define REGISTRY_PUBLICATION_FULL_RIGHTS ((cap_rights_t)(REGISTRY_PUBLICATION_RIGHTS | CAP_DELEGATE | CAP_REVOKE))
+
+/* Take ownership of the optional global publication authority installed at startup. */
+syscall_status_t registry_set_publication_capability(cap_id_t capability);
+
+/* Return the borrowed global publication grant; discovery uses registry_get_capability(). */
+cap_id_t registry_get_publication_capability(void);
 
 enum {
 	REGISTRY_NAMESPACE_PATH_MAX = 255u,
@@ -23,9 +35,7 @@ enum {
 };
 
 enum registry_op {
-	REGISTRY_OP_GET_INFO = 0,
-	REGISTRY_OP_ADVERTISE,
-	REGISTRY_OP_WITHDRAW,
+	REGISTRY_OP_GET_INFO = 0u,
 	REGISTRY_OP_ACQUIRE,
 	REGISTRY_OP_GRANT,
 	REGISTRY_OP_ENUMERATE,
@@ -33,6 +43,11 @@ enum registry_op {
 	REGISTRY_OP_WATCH,
 	REGISTRY_OP_UNWATCH,
 	REGISTRY_OP_SET_CONTEXT_PROVIDER,
+};
+
+enum registry_publication_op {
+	REGISTRY_OP_ADVERTISE = 20u,
+	REGISTRY_OP_WITHDRAW,
 };
 
 enum registry_status {
@@ -91,7 +106,7 @@ struct registry_browse_entry {
 };
 
 struct registry_request_header {
-	enum registry_op op;
+	uint32_t op;
 };
 
 struct registry_get_info_request {
@@ -108,6 +123,7 @@ struct registry_advertise_request {
 	struct registry_service_selector selector;
 	uint32_t minor;
 	cap_id_t capability;
+	cap_rights_t registry_rights;
 	cap_rights_t client_rights;
 };
 
@@ -200,7 +216,7 @@ struct registry_set_context_provider_request {
 	cap_id_t capability;
 };
 
-/* Advertise one exact service revision and automatically grant the registry the service capability. */
+/* Advertise a direct global service using the installed publication authority. */
 struct registry_call_result registry_advertise(const struct registry_service_selector* selector, uint32_t minor,
 		cap_id_t service_capability, cap_rights_t client_rights);
 
@@ -208,8 +224,17 @@ struct registry_call_result registry_advertise(const struct registry_service_sel
 struct registry_call_result registry_advertise_with_rights(const struct registry_service_selector* selector,
 		uint32_t minor, cap_id_t service_capability, cap_rights_t registry_rights, cap_rights_t client_rights);
 
-/* Remove the calling process's advertisement for one service identity. */
+/* Advertise a direct global service using an explicit publication authority. */
+struct registry_call_result registry_advertise_with_authority(cap_id_t publication,
+		const struct registry_service_selector* selector, uint32_t minor, cap_id_t service_capability,
+		cap_rights_t registry_rights, cap_rights_t client_rights);
+
+/* Remove the calling process's advertisement using its installed publication authority. */
 struct registry_call_result registry_withdraw(const struct registry_service_selector* selector);
+
+/* Remove the calling process's advertisement using an explicit publication authority. */
+struct registry_call_result registry_withdraw_with_authority(
+		cap_id_t publication, const struct registry_service_selector* selector);
 
 /* Acquire one named service compatible with the requested protocol revision. */
 struct registry_call_result registry_acquire(
