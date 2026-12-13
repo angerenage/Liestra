@@ -70,7 +70,7 @@ Cancellation is cooperative. Termination does not forcibly remove a running thre
 
 `process_detach()` sets a one-way flag that excludes future joins. A detached zombie is eligible for `process_reap_detached()`, which calls `process_destroy()` after checking that all descriptors are scheduler-reap-safe.
 
-`process_destroy()` is the structural teardown operation. It requires no main-thread preparation in progress and requires every attached thread to be either a joinable `NEW` descriptor or a `ZOMBIE`. It deinitializes the threads, tears down x86 I/O-port state, cleans up objects provided by the process, removes the PID, drops process grants, and releases table ownership. Cached process capability objects, the address space, and channel state are destroyed at final reference release.
+`process_destroy()` is the structural teardown operation. It requires no main-thread preparation or other teardown in progress and requires every attached thread to be either a joinable `NEW` descriptor or a `ZOMBIE`. It deinitializes the threads, tears down x86 I/O-port state, cleans up managed kernel objects, destroys owned channels and their routing objects, drops process grants, removes the PID, and releases table ownership. Cached process capability objects and the address space are destroyed at final reference release.
 
 The process capability wait handler uses `process_join_destroy()`. It reports success only after both the wait and structural teardown finish.
 

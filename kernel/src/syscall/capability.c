@@ -534,7 +534,6 @@ syscall_result_t syscall_cap_revoke(
 	bool userspace_object;
 	bool endpoint_owner;
 
-	(void)arg2;
 	(void)arg3;
 	(void)arg4;
 	(void)arg5;
@@ -544,12 +543,22 @@ syscall_result_t syscall_cap_revoke(
 
 	caller_pid = process_pid(process);
 	rights = (cap_rights_t)arg1;
+	if (arg2 != CAP_REVOKE_FLAG_NONE && arg2 != CAP_REVOKE_FLAG_IF_UNUSED)
+		return syscall_result_error(SYSCALL_STATUS_BAD_ARGUMENT, 2u);
+	if (rights != 0u && arg2 != CAP_REVOKE_FLAG_NONE) return syscall_result_error(SYSCALL_STATUS_BAD_ARGUMENT, 2u);
 
 	if (arg0 == CAP_ID_INVALID) return syscall_result_error(SYSCALL_STATUS_BAD_ARGUMENT, 0u);
 	cap = cap_acquire((cap_id_t)arg0);
 	if (cap == NULL) return syscall_result_error(SYSCALL_STATUS_BAD_ARGUMENT, 0u);
 
-	auth_result = rights == 0u ? cap_is_authorized_for_revocation(caller_pid, cap) : cap_is_authorized(caller_pid, cap);
+	if (rights == 0u) {
+		auth_result = cap_revoke_full(caller_pid, cap, arg2 == CAP_REVOKE_FLAG_IF_UNUSED);
+		cap_release(cap);
+		if (auth_result == CAP_BUSY) return syscall_result_error(SYSCALL_STATUS_UNAVAILABLE, 0u);
+		return syscall_cap_result_to_syscall(auth_result, 0u);
+	}
+
+	auth_result = cap_is_authorized(caller_pid, cap);
 	if (auth_result != CAP_OK) {
 		cap_release(cap);
 		return syscall_cap_result_to_syscall(auth_result, 0u);
@@ -566,26 +575,14 @@ syscall_result_t syscall_cap_revoke(
 	endpoint_owner = userspace_object && revoke_object->endpoint->owner_pid == caller_pid;
 	if ((cap_rights(cap) & CAP_REVOKE) == 0u && !endpoint_owner) {
 		cap_object_release(revoke_object);
-		if (rights == 0u && cap_revoke_direct_child(caller_pid, cap)) {
-			cap_release(cap);
-			return syscall_result_ok(0u);
-		}
 		cap_release(cap);
 		return syscall_result_error(SYSCALL_STATUS_BAD_ARGUMENT, 0u);
 	}
 	cap_object_release(revoke_object);
 
-	if (rights == 0u) {
-		if (!cap_destroy(cap)) {
-			cap_release(cap);
-			return syscall_result_error(SYSCALL_STATUS_BAD_ARGUMENT, 0u);
-		}
-	}
-	else {
-		if (!cap_remove_rights(cap, rights)) {
-			cap_release(cap);
-			return syscall_result_error(SYSCALL_STATUS_BAD_ARGUMENT, 1u);
-		}
+	if (!cap_remove_rights(cap, rights)) {
+		cap_release(cap);
+		return syscall_result_error(SYSCALL_STATUS_BAD_ARGUMENT, 1u);
 	}
 
 	cap_release(cap);

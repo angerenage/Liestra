@@ -78,6 +78,14 @@ The revoke syscall has additional policy in `syscall_cap_revoke()`:
 
 `test/syscall/capability.c` covers direct-child revocation for both provider kinds, independent peer grants, lifetime-only boundaries, and both denied and permitted kernel-provider revocation.
 
+## Conditional full revocation
+
+`cap_revoke_if_unused(capability)` uses `CAP_REVOKE_FLAG_IF_UNUSED` in the third argument of `SYSCALL_CAP_REVOKE` with a zero rights mask. It has the same authority requirements as ordinary full revocation. Both paths use `cap_revoke_full()` to check authorization and remove the grant under one topology-lock hold.
+
+The conditional form additionally checks that the grant has no child, regardless of the edge kind. A grant with any descendant returns `SYSCALL_STATUS_UNAVAILABLE` without changing the topology. Success removes the selected grant, not its routing object. An absent or unauthorized grant returns `SYSCALL_STATUS_BAD_ARGUMENT`. The flag is not accepted for rights reduction. As with ordinary revocation, calls already admitted are not cancelled.
+
+A provider can retain an opaque revocation anchor, let clients drop temporary delegated handles without removing their descendants, and collect the anchor once its last descendant disappears. If the provider owns the anchor's routing object, the existing conditional object-unpublication operation can subsequently collect that object. This is a grant-level operation, not a test of object-wide grant or call counts.
+
 ## Dropping a handle
 
 `syscall_cap_drop()` permits only the direct target to drop a grant. `cap_drop()` removes that one record but preserves its descendants.

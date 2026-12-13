@@ -15,8 +15,8 @@ The debug lock classes in `include/core/lock.h` enforce increasing spinlock orde
 
 ## Reference and reclamation invariants
 
-- A process PID table entry owns one reference until `process_destroy()` unregisters it.
-- `process_acquire()` retains under the ID-table lock. Final address-space and channel cleanup waits for the last release.
+- A process PID table entry owns one reference until `process_destroy()` unregisters it, after channel and grant cleanup.
+- `process_acquire()` retains under the ID-table lock. Address-space storage waits for the last release, but owned channels are closed during structural teardown.
 - A userspace thread begins with one owner reference. ID lookup retains it only while `dying` is false.
 - A committed userspace thread stays in its process list through `ZOMBIE`. Only deinitialization removes that ownership.
 - A scheduler reap callback may free a detached descriptor. It must be the last scheduler interaction with that thread.

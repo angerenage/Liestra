@@ -559,7 +559,6 @@ static void process_finalize(struct process* process) {
 	(void)process_destroy_address_space_cap_object(process);
 	(void)process_destroy_cap_object(process);
 	address_space_destroy_process(&process->address_space);
-	process_channel_state_deinit(&process->channel_state);
 	process_domain_release(process->domain);
 	free((void*)process->name);
 	memset(process, 0, sizeof(*process));
@@ -590,7 +589,7 @@ bool process_destroy(struct process* process) {
 	if (process == NULL) return false;
 
 	state = spinlock_lock_irqsave(&process->lock);
-	if (process->main_thread_starting) {
+	if (process->main_thread_starting || process->destroying) {
 		spinlock_unlock_irqrestore(&process->lock, state);
 		return false;
 	}
@@ -603,6 +602,7 @@ bool process_destroy(struct process* process) {
 		}
 		cursor = cursor->process_next;
 	}
+	process->destroying = true;
 	if (process->state == PROCESS_STATE_NEW || process->state == PROCESS_STATE_RUNNING)
 		process->state = PROCESS_STATE_EXITING;
 	spinlock_unlock_irqrestore(&process->lock, state);
@@ -614,7 +614,7 @@ bool process_destroy(struct process* process) {
 		thread = process->thread_head;
 		spinlock_unlock_irqrestore(&process->lock, state);
 		if (thread == NULL) break;
-		if (!uthread_deinit(thread)) return false;
+		if (!uthread_deinit(thread)) goto failed;
 	}
 
 #if defined(PLATFORM_PC_X86_64) || defined(IO_PORT_TEST)
@@ -622,10 +622,20 @@ bool process_destroy(struct process* process) {
 #endif
 
 	cap_object_cleanup_for_process(process->pid);
-	if (!process_domain_unregister_process(process, &process_table)) return false;
+	/* Revoke objects we provide before dropping any of their local grants.
+	 * Dropping an anchor first would splice foreign descendants around it.
+	 * Keep the PID reserved until all PID-based cleanup has finished. */
+	process_channel_state_deinit(&process->channel_state);
 	cap_drop_for_process(process->pid);
+	if (!process_domain_unregister_process(process, &process_table)) goto failed;
 	process_release(process);
 	return true;
+
+failed:
+	state = spinlock_lock_irqsave(&process->lock);
+	process->destroying = false;
+	spinlock_unlock_irqrestore(&process->lock, state);
+	return false;
 }
 
 process_id_t process_pid(const struct process* process) {

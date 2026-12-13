@@ -130,6 +130,10 @@ syscall_status_t cap_revoke(cap_id_t cap, cap_rights_t rights) {
 	return result.status;
 }
 
+syscall_status_t cap_revoke_if_unused(cap_id_t cap) {
+	return syscall(SYSCALL_CAP_REVOKE, (uintptr_t)cap, 0u, CAP_REVOKE_FLAG_IF_UNUSED, 0u, 0u, 0u).status;
+}
+
 syscall_status_t cap_unpublish(channel_id_t endpoint, uint64_t object_id) {
 	syscall_result_t result = syscall(SYSCALL_CAP_UNPUBLISH, (uintptr_t)endpoint, (uintptr_t)object_id, 0u, 0u, 0u, 0u);
 	return result.status;

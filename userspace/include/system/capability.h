@@ -27,6 +27,9 @@ syscall_status_t cap_delegate_peer(cap_id_t source, process_id_t target, cap_rig
 /* Revoke rights or the whole capability. A direct delegator may fully retract its child with rights == 0. */
 syscall_status_t cap_revoke(cap_id_t cap, cap_rights_t rights);
 
+/* Fully revoke a grant only if it has no descendants, including derived objects. */
+syscall_status_t cap_revoke_if_unused(cap_id_t cap);
+
 /* Drop a capability owned by the caller without revoking capabilities delegated from it. */
 syscall_status_t cap_drop(cap_id_t cap);
 

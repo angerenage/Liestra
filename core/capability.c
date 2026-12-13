@@ -924,6 +924,35 @@ static bool capability_is_direct_delegation_locked(struct capability* capability
 	       parent->target == delegator && (cap_rights(parent) & CAP_DELEGATE) != 0u;
 }
 
+enum cap_result cap_revoke_full(process_id_t caller, struct capability* capability, bool if_unused) {
+	struct cap_event_batch events = {0};
+	struct irq_state state = spinlock_lock_irqsave(&capability_topology_lock);
+	enum cap_result result = cap_is_authorized_locked(caller, capability, true);
+	if (result != CAP_OK) goto out;
+
+	struct cap_object* object = capability_object_locked(capability->cap_object_id, NULL);
+	if (object == NULL) {
+		result = CAP_NOT_FOUND;
+		goto out;
+	}
+	if ((cap_rights(capability) & CAP_REVOKE) == 0u &&
+			(object->endpoint == NULL || object->endpoint->owner_pid != caller) &&
+			!capability_is_direct_delegation_locked(capability, caller)) {
+		result = CAP_RIGHTS_EXCEEDED;
+		goto out;
+	}
+	if (if_unused && capability->first_child != NULL) {
+		result = CAP_BUSY;
+		goto out;
+	}
+	if (!capability_remove_subtree_locked(capability, NULL, &events)) result = CAP_NOT_FOUND;
+
+out:
+	spinlock_unlock_irqrestore(&capability_topology_lock, state);
+	cap_object_dispatch_events(&events);
+	return result;
+}
+
 static bool capability_provider_matches_locked(
 		struct capability* capability, process_id_t target, cap_id_t reference_id) {
 	struct capability* reference = id_table_lookup(&capability_table, (id_table_id_t)reference_id);

@@ -38,6 +38,11 @@ enum cap_delegate_flag {
 	CAP_DELEGATE_FLAG_PEER = 1u << 0,
 };
 
+enum cap_revoke_flag {
+	CAP_REVOKE_FLAG_NONE = 0u,
+	CAP_REVOKE_FLAG_IF_UNUSED = 1u << 0,
+};
+
 /* Request delivered to a server endpoint when a client issues cap_call. Userspace servers receive response == NULL
  * and complete call_id with cap_reply; kernel handlers receive a writable response buffer directly. */
 struct cap_request {

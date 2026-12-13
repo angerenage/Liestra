@@ -60,9 +60,9 @@ Endpoint object removal is processed in batches of 16 IDs so the object-table lo
 
 When a process enters termination, `process_terminate()` immediately calls both `cap_pending_call_cancel_caller()` and `cap_pending_call_cancel_provider()`. This wakes calls made by the process and calls waiting for that process to reply. The completion status is `SYSCALL_STATUS_UNAVAILABLE` when cancellation wins.
 
-Final `process_destroy()` first closes capability admission by moving a live process to `EXITING`. After thread cleanup, `cap_object_cleanup_for_process()` invokes every managed kernel object's process-cleanup callback. The process is then removed from the PID table and `cap_drop_for_process()` drops every grant targeted at it while preserving descendants targeted elsewhere.
+Final `process_destroy()` claims structural teardown under the process lock and closes capability admission by moving a live process to `EXITING`. After thread cleanup, `cap_object_cleanup_for_process()` invokes every managed kernel object's process-cleanup callback. The process then destroys its channels, unpublishing all their routing objects and revoking their dependent grants before dropping its own handles. Only after `cap_drop_for_process()` finishes is the PID unregistered, so a replacement process cannot be selected by the old PID's grant cleanup.
 
-The embedded channel state is destroyed later from `process_finalize()` after the final process reference disappears. By then process termination has canceled caller and provider waits. Channel destruction also unregisters userspace routing objects and catches any remaining channel-associated call.
+Ordinary grants on foreign objects still preserve descendants targeted elsewhere when dropped. A grant derived from an object provided by the exiting process is instead revoked during channel teardown, even if a temporary reference keeps the process descriptor alive. This ordering prevents dropping an owned revocation anchor from splicing its foreign descendants out of the object's lifetime. `process_finalize()` releases the remaining storage after the final process reference disappears.
 
 The target-lifetime races in `test/capability/target_lifetime.c` verify that a process in `EXITING` rejects new grants even while a cleanup callback is blocked.
 

@@ -149,6 +149,8 @@ struct process {
 	bool joined;
 	/* Serializes creation of the unique initial thread. */
 	bool main_thread_starting;
+	/* Serializes structural teardown while the PID is still reserved. Protected by lock. */
+	bool destroying;
 	/* Lazily-created cap_object id for this process; CAP_OBJECT_ID_INVALID until one is created. */
 	cap_object_id_t cap_object_id;
 	/* Lazily-created cap_object id for this process' address space. */

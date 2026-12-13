@@ -84,6 +84,7 @@ enum cap_result {
 	CAP_NO_MEMORY,
 	CAP_ID_EXHAUSTED,
 	CAP_OBJECT_DESTROYED,
+	CAP_BUSY,
 };
 
 /* Find or publish a userspace provider's object and return its stable ID. out_created reports whether this call
@@ -202,6 +203,9 @@ bool cap_remove_rights(struct capability* capability, cap_rights_t rights);
 
 /* Remove a capability and its delegation subtree. Retained records remain alive until their final cap_release(). */
 bool cap_destroy(struct capability* capability);
+
+/* Fully revoke an authorized grant. With if_unused, require that the grant has no children. */
+enum cap_result cap_revoke_full(process_id_t caller, struct capability* capability, bool if_unused);
 
 /* Validate an exact target and rights, optionally requiring a live direct delegation from delegator. */
 bool cap_validate_target(struct capability* capability, process_id_t target, cap_rights_t rights,

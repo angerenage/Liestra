@@ -471,6 +471,101 @@ Test(syscall, kernel_provider_revocation_requires_explicit_revoke_right) {
 	syscall_test_reset_state();
 }
 
+Test(syscall, conditional_revocation_collects_only_childless_grants) {
+	struct process* caller;
+	struct process* client;
+	struct uthread* caller_thread;
+	cap_object_id_t object, derived_object;
+	cap_id_t root, child, derived, unrelated;
+	syscall_result_t result;
+
+	syscall_test_init_process_environment();
+	capability_init();
+	caller = syscall_test_spawn_process("syscall/conditional-revoke");
+	client = syscall_test_spawn_process("syscall/conditional-client");
+	caller_thread = process_main_thread(caller);
+	cr_assert_not_null(caller_thread);
+	caller_thread->thread.address_space = NULL;
+	sched_set_current(cpu_current(), &caller_thread->thread);
+	object = cap_object_create_kernel(0x712u, syscall_test_cap_handler, NULL);
+	derived_object = cap_object_create_kernel(0x713u, syscall_test_cap_handler, NULL);
+	cr_assert_neq(object, CAP_OBJECT_ID_INVALID);
+	cr_assert_neq(derived_object, CAP_OBJECT_ID_INVALID);
+	root = cap_create(object, process_pid(caller), CAP_REVOKE | CAP_DELEGATE | CAP_DERIVE, NULL);
+	cr_assert_neq(root, CAP_ID_INVALID);
+	child = cap_delegate_create(cap_lookup(root), process_pid(client), CAP_DERIVE, false);
+	cr_assert_neq(child, CAP_ID_INVALID);
+	derived = cap_create(derived_object, process_pid(client), CAP_READ, cap_lookup(child));
+	cr_assert_neq(derived, CAP_ID_INVALID);
+	unrelated = cap_create(object, process_pid(client), CAP_READ | CAP_REVOKE, NULL);
+	cr_assert_neq(unrelated, CAP_ID_INVALID);
+
+	result = syscall_dispatch(SYSCALL_CAP_REVOKE, root, 0u, CAP_REVOKE_FLAG_IF_UNUSED, 0u, 0u, 0u);
+	cr_assert_eq(result.status, SYSCALL_STATUS_UNAVAILABLE);
+	cr_assert_not_null(cap_lookup(root));
+	cr_assert_not_null(cap_lookup(child));
+	cr_assert_not_null(cap_lookup(derived));
+	/* Dropping the child must not make its foreign descendant invisible. */
+	cr_assert(cap_drop(cap_lookup(child)));
+	result = syscall_dispatch(SYSCALL_CAP_REVOKE, root, 0u, CAP_REVOKE_FLAG_IF_UNUSED, 0u, 0u, 0u);
+	cr_assert_eq(result.status, SYSCALL_STATUS_UNAVAILABLE);
+	cr_assert_not_null(cap_lookup(derived));
+	cr_assert(cap_destroy_by_id(derived));
+	result = syscall_dispatch(SYSCALL_CAP_REVOKE, root, 0u, CAP_REVOKE_FLAG_IF_UNUSED, 0u, 0u, 0u);
+	cr_assert_eq(result.status, SYSCALL_STATUS_OK);
+	cr_assert_null(cap_lookup(root));
+	cr_assert_not_null(cap_lookup(unrelated));
+	result = syscall_dispatch(SYSCALL_CAP_REVOKE, root, 0u, CAP_REVOKE_FLAG_IF_UNUSED, 0u, 0u, 0u);
+	cr_assert_eq(result.status, SYSCALL_STATUS_BAD_ARGUMENT);
+	result = syscall_dispatch(SYSCALL_CAP_REVOKE, unrelated, 0u, CAP_REVOKE_FLAG_IF_UNUSED, 0u, 0u, 0u);
+	cr_assert_eq(result.status, SYSCALL_STATUS_BAD_ARGUMENT, "unrelated caller cannot revoke a leaf");
+	cr_assert_not_null(cap_lookup(unrelated));
+	cr_assert(cap_destroy_by_id(unrelated));
+	cr_assert(cap_object_destroy_with_id(derived_object));
+	cr_assert(cap_object_destroy_with_id(object));
+	syscall_test_reset_state();
+}
+
+Test(syscall, conditional_revocation_uses_full_revocation_authority) {
+	struct process* caller;
+	struct process* client;
+	struct uthread* caller_thread;
+	cap_object_id_t object;
+	cap_id_t root, child;
+	syscall_result_t result;
+
+	syscall_test_init_process_environment();
+	capability_init();
+	caller = syscall_test_spawn_process("syscall/conditional-authority");
+	client = syscall_test_spawn_process("syscall/conditional-target");
+	caller_thread = process_main_thread(caller);
+	cr_assert_not_null(caller_thread);
+	caller_thread->thread.address_space = NULL;
+	sched_set_current(cpu_current(), &caller_thread->thread);
+	object = cap_object_create_kernel(0x714u, syscall_test_cap_handler, NULL);
+	cr_assert_neq(object, CAP_OBJECT_ID_INVALID);
+	root = cap_create(object, process_pid(caller), CAP_READ | CAP_DELEGATE, NULL);
+	cr_assert_neq(root, CAP_ID_INVALID);
+	child = cap_delegate_create(cap_lookup(root), process_pid(client), CAP_READ, false);
+	cr_assert_neq(child, CAP_ID_INVALID);
+	result = syscall_dispatch(SYSCALL_CAP_REVOKE, child, CAP_READ, CAP_REVOKE_FLAG_IF_UNUSED, 0u, 0u, 0u);
+	cr_assert_eq(result.status, SYSCALL_STATUS_BAD_ARGUMENT);
+	result = syscall_dispatch(SYSCALL_CAP_REVOKE, child, 0u, 2u, 0u, 0u, 0u);
+	cr_assert_eq(result.status, SYSCALL_STATUS_BAD_ARGUMENT);
+	cr_assert_not_null(cap_lookup(child));
+	result = syscall_dispatch(SYSCALL_CAP_REVOKE, root, 0u, CAP_REVOKE_FLAG_IF_UNUSED, 0u, 0u, 0u);
+	cr_assert_eq(result.status, SYSCALL_STATUS_BAD_ARGUMENT, "busy state must not bypass authority checks");
+	result = syscall_dispatch(SYSCALL_CAP_REVOKE, child, 0u, CAP_REVOKE_FLAG_IF_UNUSED, 0u, 0u, 0u);
+	cr_assert_eq(result.status, SYSCALL_STATUS_OK, "direct delegator can collect its unused child");
+	cr_assert_null(cap_lookup(child));
+	result = syscall_dispatch(SYSCALL_CAP_REVOKE, root, 0u, CAP_REVOKE_FLAG_IF_UNUSED, 0u, 0u, 0u);
+	cr_assert_eq(result.status, SYSCALL_STATUS_BAD_ARGUMENT, "owning a grant does not imply CAP_REVOKE");
+	cr_assert_not_null(cap_lookup(root));
+	cr_assert(cap_destroy_by_id(root));
+	cr_assert(cap_object_destroy_with_id(object));
+	syscall_test_reset_state();
+}
+
 Test(syscall, capability_drop_only_allows_direct_target) {
 	struct process* owner;
 	struct process* other;
