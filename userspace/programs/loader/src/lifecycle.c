@@ -27,6 +27,9 @@ syscall_status_t loader_run_process(
 		struct loader_loaded_program* program, const void* startup, size_t startup_size, cap_id_t* out_thread_cap) {
 	if (program == NULL || startup == NULL || startup_size == 0u || out_thread_cap == NULL || program->started)
 		return SYSCALL_STATUS_BAD_ARGUMENT;
+	syscall_status_t status =
+			loader_validate_capability_grant(program->process_cap, program->context_cap, program->context_rights);
+	if (status != SYSCALL_STATUS_OK) return status;
 	program->started = true;
 	return process_run(program->process_cap, program->entry, startup, startup_size, out_thread_cap);
 }

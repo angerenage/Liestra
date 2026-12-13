@@ -4,6 +4,7 @@ loader_client = static_library('loader_client',
 	sources : files('lib/program.c'),
 	c_args : userspace_c_args,
 	include_directories : [userspace_runtime_inc, loader_include],
+	dependencies : [context_manager_dep],
 	pic : false,
 	install : false,
 )
@@ -42,7 +43,7 @@ if get_option('tests')
 			'src/load_plan.c',
 			'lib/program.c',
 		),
-		'include_directories': [include_directories('../../include'), loader_include],
+		'include_directories': [include_directories('../../include'), loader_include, include_directories('../context_manager/include')],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
 	}]

@@ -10,7 +10,7 @@
 /* Start the registry, receive its delegable service capability, and retain process authority. */
 bool bootstrap_launch_registry(struct init_state* init, cap_id_t* out_process_cap);
 
-/* Start the context manager and retain its administrative bootstrap capabilities. */
+/* Start the context manager, retain its administrative grants, and install the initial Host context. */
 bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_process_cap);
 
 /* Load and start one supervised userspace boot module with arguments and application capabilities. */

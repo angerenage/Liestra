@@ -34,7 +34,7 @@ A failed process wait is not an exit. Init retains the process capability and ru
 
 ## Startup dependencies
 
-The main loop advances one completed condition at a time:
+The main loop starts the context manager after the registry and waits for init's Host context before proceeding:
 
 1. Start VFS from a boot module and verify that opening `/` returns a directory.
 2. Start bootfs with the kernel module provider and mount it at `/`.
@@ -70,6 +70,7 @@ A process that remains running for at least 30 seconds is considered stable. Its
 An exit clears subsystem-specific readiness:
 
 - registry loss clears all registry-dependent readiness, returns init output to serial, and terminates the remaining running entries before registry restart
+- context manager loss clears init's context and restarts the services that inherited it, including the time service
 - VFS loss resets root and configured mount progress plus driver-catalog activation
 - bootfs loss clears its mounted state
 - terminal loss returns init output to serial and clears terminal readiness

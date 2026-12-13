@@ -117,6 +117,17 @@ Test(kernel_capability_process, validates_exact_capability_target_and_rights) {
 	result = kernel_capability_test_call(process_cap, &request, sizeof(request), &response, sizeof(response));
 	cr_assert_eq(result.status, SYSCALL_STATUS_OK);
 	cr_assert_eq(response.valid, 0u);
+
+	/* Direct delegation is required even when no provider is specified. */
+	request.provider_cap = CAP_ID_INVALID;
+	result = kernel_capability_test_call(process_cap, &request, sizeof(request), &response, sizeof(response));
+	cr_assert_eq(result.status, SYSCALL_STATUS_OK);
+	cr_assert_eq(response.valid, 0u);
+	request.delegator = process_pid(other);
+	result = kernel_capability_test_call(process_cap, &request, sizeof(request), &response, sizeof(response));
+	cr_assert_eq(result.status, SYSCALL_STATUS_OK);
+	cr_assert_eq(response.valid, 1u);
+
 	cr_assert(cap_destroy_by_id(source_id));
 	cr_assert(cap_destroy_by_id(reference));
 	cr_assert(cap_object_destroy_with_id(provider_object));

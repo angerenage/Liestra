@@ -13,7 +13,7 @@ syscall_status_t loader_unpublish_terminal(channel_id_t endpoint, struct loader_
 /* Unpublish an abandoned load only while it remains unused. */
 bool loader_unpublish_abandoned(channel_id_t endpoint, struct loader_loaded_program* program);
 
-/* Enter the consuming RUN phase before invoking the process operation. */
+/* Validate the context grant, then enter the consuming RUN phase and start the process. */
 syscall_status_t loader_run_process(
 		struct loader_loaded_program* program, const void* startup, size_t startup_size, cap_id_t* out_thread_cap);
 

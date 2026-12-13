@@ -6,12 +6,12 @@ The registry identity is `system/context-manager@1.0/default`. The server advert
 
 ## Bootstrap contract
 
-The program is a boot module supervised by init immediately after the registry starts. Installing its authority in other services is deliberately deferred. Its entry point takes init's PID as its single argument, the standard runtime registry capability, and two application capabilities, in the order defined by `enum context_manager_startup_capability`:
+The program is a boot module supervised by init immediately after the registry starts. Its entry point takes init's PID as its single argument, the standard runtime registry capability, and two application capabilities, in the order defined by `enum context_manager_startup_capability`:
 
 - the full capability on the kernel root process domain;
 - a Signal capability with send rights for the startup handshake.
 
-The manager verifies that the supplied domain describes an active root. It publishes a manager grant and a separate Host environment grant directly to init. It then advertises its restricted public service, drops the temporary local advertisement grant, and sends the two administrative IDs in ready message arguments zero and one. If advertisement or ready delivery fails, startup aborts and the server withdraws any completed advertisement and unpublishes its objects. Init must verify the Signal sender against the process it started, as with registry bootstrap. The launcher is responsible for keeping these initial grants and transferring only the necessary subsets to other processes. The advertisement is also withdrawn during server cleanup.
+The manager verifies that the supplied domain describes an active root. It publishes a manager grant and a separate Host environment grant directly to init. It then advertises its restricted public service, drops the temporary local advertisement grant, and sends the two administrative IDs in ready message arguments zero and one. Init verifies the Signal sender, creates the initial Host context, installs it as its own runtime context, and retains both administrative grants in `init_state`. The registry and context manager bootstrap before this context exists. Later programs inherit it through their startup records unless the caller supplies a different context. If advertisement or ready delivery fails, startup aborts and the server withdraws any completed advertisement and unpublishes its objects. The advertisement is also withdrawn during server cleanup.
 
 ## Objects and authority
 
@@ -28,7 +28,7 @@ All operations require `CAP_CALL` in addition to the following rights:
 | Environment | Acquire associated domain | `CAP_MANAGE` |
 | Context | Read info | `CAP_READ` |
 
-Creation returns full rights on the newly created object, not on its parent. A context has immutable identity, an environment ID, an optional name, and a configurable default grant mask. This mask is metadata for later launch and policy integration, not the creator's rights or a mandatory limit on an environment administrator. Acquisition of an existing context accepts a mask within `CONTEXT_FULL_RIGHTS`. Domain acquisition delegates only the requested subset of `PROCESS_DOMAIN_FULL_RIGHTS` from the environment's retained kernel grant. It is intentionally an independent authority: a domain is not a context.
+Creation returns full rights on the newly created object, not on its parent. A context has immutable identity, an environment ID, an optional name, and a configurable default grant mask. The loader client uses this mask to select rights for the child. Direct loader callers may select another mask that their context grant allows. The child runtime installs the delegated grant from `process_startup_info`. An environment administrator can acquire an existing context with any mask within `CONTEXT_FULL_RIGHTS`. Domain acquisition delegates only the requested subset of `PROCESS_DOMAIN_FULL_RIGHTS` from the environment's retained kernel grant. It is intentionally an independent authority: a domain is not a context.
 
 Context publication uses the precise environment grant from the authenticated call envelope as its parent, with `CAP_DERIVE` required by the kernel. No independent root grant is kept for contexts. Revoking an environment grant removes context grants derived from that branch and their descendants, without revoking context grants issued through another branch. Reducing rights does not propagate across the lifetime-only link. An ID in a request does not confer any authority: a context can be acquired by ID only within the environment addressed by the calling grant.
 
@@ -42,4 +42,4 @@ Creation and acquisition validate request lengths and response capacity before m
 
 ## Deferred work
 
-Credentials (UIDs, GIDs and supplementary groups), account and session storage, elevation policy, authentication, environment-specific registry visibility and loader context propagation are not implemented. No process membership or context state is added to the kernel. Context deletion while its environment is live is also not defined in this initial protocol.
+Credentials (UIDs, GIDs and supplementary groups), account and session storage, elevation policy, authentication, and environment-specific registry visibility are not implemented. No process membership or context state is added to the kernel. Context deletion while its environment is live is also not defined in this initial protocol.

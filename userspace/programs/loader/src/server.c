@@ -11,6 +11,7 @@
 #include <base/process.h>
 #include <base/startup.h>
 
+#include <protocol/context_manager.h>
 #include <protocol/loader.h>
 #include <system/capability.h>
 #include <system/channel.h>
@@ -86,7 +87,9 @@ static bool handle_load(const struct cap_request* call, const void* data) {
 	if (!copy_request(call, data, &request, sizeof(request)))
 		return reply_request(call->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 	if (request.reserved != 0u || request.name_size == 0u || request.file_cap == CAP_ID_INVALID ||
-			request.domain_cap == CAP_ID_INVALID || request.name_size > CAP_MAX_REQUEST_SIZE - sizeof(request) ||
+			request.context_cap == CAP_ID_INVALID || request.context_rights == 0u ||
+			(request.context_rights & ~CONTEXT_FULL_RIGHTS) != 0u || request.domain_cap == CAP_ID_INVALID ||
+			request.name_size > CAP_MAX_REQUEST_SIZE - sizeof(request) ||
 			(expected_size = sizeof(request) + (uint64_t)request.name_size) != call->request_size ||
 			call->response_capacity < sizeof(response))
 		return reply_request(call->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
@@ -104,9 +107,25 @@ static bool handle_load(const struct cap_request* call, const void* data) {
 	if (status != SYSCALL_STATUS_OK) return reply_request(call->call_id, NULL, 0u, status);
 	if (!valid) return reply_request(call->call_id, NULL, 0u, SYSCALL_STATUS_DENIED);
 
+	status = process_validate_delegated_capability(loader_self_cap,
+			request.context_cap,
+			request.context_rights | CAP_DELEGATE,
+			call->caller,
+			CAP_ID_INVALID,
+			&valid);
+	if (status != SYSCALL_STATUS_OK) return reply_request(call->call_id, NULL, 0u, status);
+	if (!valid) return reply_request(call->call_id, NULL, 0u, SYSCALL_STATUS_DENIED);
 	status = loader_prepare_program(
 			request.domain_cap, request.file_cap, (const char*)data + sizeof(request), request.name_size, &program);
-	if (status != SYSCALL_STATUS_OK) return reply_request(call->call_id, NULL, 0u, status);
+	if (status == SYSCALL_STATUS_OK)
+		status = cap_delegate(request.context_cap, program->process_id, request.context_rights, &program->context_cap);
+	syscall_status_t drop_status = cap_drop(request.context_cap);
+	if (status == SYSCALL_STATUS_OK) status = drop_status;
+	if (status != SYSCALL_STATUS_OK) {
+		loader_discard_program(program);
+		return reply_request(call->call_id, NULL, 0u, status);
+	}
+	program->context_rights = request.context_rights;
 
 	object_id = loaded_object_id(program);
 	if (object_id == 0u || object_id == LOADER_SERVICE_OBJECT_ID) {

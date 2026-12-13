@@ -5,6 +5,7 @@
 
 #include <system/display.h>
 #include <system/process.h>
+#include <runtime/context.h>
 #include <runtime/filesystem.h>
 #include <runtime/heap.h>
 #include <runtime/registry.h>
@@ -32,6 +33,9 @@ void _start(const struct process_startup_info* startup) {
 		exit(PROCESS_EXIT_SYSTEM_INVALID_STARTUP);
 	}
 	if (registry_set_capability(startup->registry_cap) != SYSCALL_STATUS_OK) {
+		exit(PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);
+	}
+	if (context_set_capability(startup->context_cap) != SYSCALL_STATUS_OK) {
 		exit(PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);
 	}
 	if (!runtime_heap_init(startup)) {

@@ -14,15 +14,16 @@ The protocol defines exact rights for file, domain, load, process, and thread gr
 
 ## LOAD
 
-`LOADER_V1_OP_LOAD` is sent to the service object. The request contains file and process-domain capabilities directly delegated by the caller to the loader process, and a process name that immediately follows the fixed structure.
+`LOADER_V1_OP_LOAD` is sent to the service object. The request contains file, process-domain, and context capabilities directly delegated by the caller to the loader process, and a process name that immediately follows the fixed structure.
 
 `handle_load()` validates framing, the exact grant rights (`CAP_CALL | CAP_READ` for the file and `CAP_CALL | CAP_EXEC` for the domain), and the authenticated caller as the live direct delegator of both grants. The server also matches the supplied domain grant against the genuine kernel provider identified by its own self domain grant. The domain provider verifies authority when creating the process. There is no implicit fallback to the loader's domain. It then:
 
-1. Calls `loader_prepare_program()` with the supplied domain.
-2. Uses the allocated `struct loader_loaded_program` address as the provider object ID.
-3. Publishes a load capability to the authenticated caller.
-4. Links the prepared state into `loaded_programs`.
-5. Returns the load capability and new process ID.
+1. Verifies that the authenticated caller owns the live source of the loader's context grant and that the grant carries exactly `context_rights | CAP_DELEGATE`. The client helpers select the context's default mask. Direct callers may select another mask within `CONTEXT_FULL_RIGHTS` that their grant allows.
+2. Calls `loader_prepare_program()` with the supplied domain. Before returning from `LOAD`, it delegates the context to the prepared process and drops the loader's intermediate grant while preserving the child's grant.
+3. Uses the allocated `struct loader_loaded_program` address as the provider object ID.
+4. Publishes a load capability to the authenticated caller.
+5. Links the prepared state into `loaded_programs`.
+6. Returns the load capability and new process ID.
 
 If publication or reply fails, the server unpublishes the object and destroys the prepared process. There is no configured count limit. Heap, process, capability, and memory limits bound outstanding loads.
 
@@ -31,6 +32,8 @@ If publication or reply fails, the server unpublishes the object and destroys th
 `LOADER_V1_OP_RUN` is sent to the load object. The request contains an ordered array of capability IDs and their declared exact rights, followed by exactly `argc` NUL-terminated strings. Each noninvalid capability must be live, target the prepared process, and match its declared rights. Invalid entries must declare zero rights.
 
 At least the four standard capability slots are required. `handle_run()` validates total size, reserved fields, and every capability record before `loader_start_program()` constructs `struct process_startup_info` and calls `process_run()`.
+
+Immediately before calling `process_run()`, the loader verifies that the prepared process still holds the context grant with the exact rights granted during `LOAD`. If this validation fails, the process remains unstarted and the caller can cancel the load.
 
 After the process starts, the loader:
 
@@ -53,15 +56,15 @@ Dropping the final load grant without calling cancel generates a zero-grant life
 
 `userspace/programs/loader/lib/program.c` implements `program_load()`, `program_run()`, and `program_cancel()`.
 
-`program_load()` obtains the calling process's restricted domain grant through `self`, calls `program_load_in_domain()`, and drops the grants returned by `self`. The explicit helper leaves its source grants owned by the caller.
+`program_load()` inherits the current runtime context. `program_load_with_context()` selects a supplied context instead. Both use the caller's domain from `self` and drop the grants returned by `self`. `program_load_in_domain()` selects an explicit domain and inherits the current context. `program_load_in_domain_with_context()` accepts both grants independently. The caller retains its source grants.
 
-`program_load_in_domain()`:
+The helpers:
 
-1. Resolves and caches the selected loader advertisement.
-2. Directly delegates the executable file and selected domain to the loader owner with exact rights.
-3. Calls `LOAD`.
-4. Revokes both temporary grants on every return path, including partial delegation failure.
-5. Attempts `CANCEL` if cleanup failed after a successful load.
+1. Resolve and cache the selected loader advertisement.
+2. Directly delegate the executable file, selected domain, and selected context to the loader owner. The context grant uses the context's default rights plus `CAP_DELEGATE`.
+3. Call `LOAD`.
+4. Revoke the temporary file and domain grants on every return path. On failure, they also revoke any intermediate context grant that survives.
+5. Attempt `CANCEL` if cleanup failed after a successful load.
 
 Domain membership is fixed during LOAD; the temporary grant is not required for RUN or subsequent process execution. Terminating the domain still terminates prepared and running processes in its subtree.
 

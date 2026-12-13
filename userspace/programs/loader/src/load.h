@@ -24,6 +24,8 @@ struct loader_loaded_program {
 	size_t mapping_granule;
 	cap_id_t memory_allocator_cap;
 	cap_id_t registry_cap;
+	cap_id_t context_cap;
+	cap_rights_t context_rights;
 	struct loader_mapping_authority* mappings;
 	bool started;
 	struct loader_loaded_program* next;

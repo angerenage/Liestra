@@ -289,6 +289,7 @@ syscall_status_t loader_start_program(struct loader_loaded_program* program, uin
 		.heap_size = program->heap_size,
 		.memory_allocator_cap = program->memory_allocator_cap,
 		.registry_cap = program->registry_cap,
+		.context_cap = program->context_cap,
 		.capc = capc,
 		.capv_offset = (uint32_t)sizeof(*startup),
 		.argc = argc,

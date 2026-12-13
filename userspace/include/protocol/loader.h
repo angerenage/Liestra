@@ -49,6 +49,13 @@ struct loader_v1_request_header {
  * The process domain is fixed at creation; revoking the temporary grant does
  * not terminate the process or change its domain.
  *
+ * The caller also directly delegates context_cap to the loader with exactly
+ * context_rights | CAP_DELEGATE. During LOAD the loader delegates context_rights
+ * to the new process and drops its intermediate grant, preserving the child
+ * grant. The caller revokes the intermediate grant if LOAD fails.
+ * The client library uses the context's default rights for context_rights.
+ * Direct callers may request another mask within CONTEXT_FULL_RIGHTS.
+ *
  * The process name immediately follows this structure and contains exactly
  * name_size bytes. It is not NUL-terminated by the protocol.
  */
@@ -56,6 +63,8 @@ struct loader_v1_load_request {
 	struct loader_v1_request_header header;
 	cap_id_t file_cap;
 	cap_id_t domain_cap;
+	cap_id_t context_cap;
+	cap_rights_t context_rights;
 	uint32_t name_size;
 	uint32_t reserved;
 };
@@ -84,11 +93,14 @@ struct loader_v1_load_response {
  * Invalid IDs are preserved and represent unavailable capabilities.
  *
  * argc == 0 requires argv_size == 0. Validation failures leave the loading
- * object prepared and may be retried. Once the loader begins starting the
- * process, RUN consumes the loading object: on success it returns process and
- * main-thread capabilities, while a start failure must destroy the process and
- * invalidate load_cap before replying. Environment and auxiliary-vector data
- * are intentionally unspecified by the current beta revision.
+ * object prepared. RUN validates that the context grant from LOAD is still live
+ * in the prepared process with its original rights. If that check fails, the
+ * caller can cancel the load and prepare another process with a valid context.
+ * Once the loader begins starting the process, RUN consumes the loading
+ * object: on success it returns process and main-thread capabilities, while a
+ * start failure must destroy the process and invalidate load_cap before
+ * replying. Environment and auxiliary-vector data are intentionally
+ * unspecified by the current beta revision.
  */
 struct loader_v1_run_request {
 	struct loader_v1_request_header header;

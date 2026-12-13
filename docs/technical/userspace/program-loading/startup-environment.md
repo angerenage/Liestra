@@ -23,7 +23,7 @@ Failure before `main()` exits with `PROCESS_EXIT_SYSTEM_INVALID_STARTUP` or `PRO
 
 1. Clear BSS.
 2. Validate the fixed header, initial heap, and allocator capability.
-3. Install `startup->registry_cap` in the runtime registry client.
+3. Install `startup->registry_cap` and `startup->context_cap` in the runtime.
 4. Initialize the userspace heap.
 5. Call `runtime_startup_unpack()`.
 6. Install standard streams and the working-directory capability.

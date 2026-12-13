@@ -22,6 +22,8 @@
 #include <system/module.h>
 #include <system/process.h>
 #include <system/signal.h>
+#include <runtime/context.h>
+#include <runtime/context_manager.h>
 #include <runtime/program.h>
 #include <runtime/registry.h>
 #include <runtime/vfs.h>
@@ -179,6 +181,7 @@ static bool bootstrap_launch_internal(const struct init_state* init, const char*
 	cap_id_t allocator_cap = CAP_ID_INVALID;
 	cap_id_t input_stream_cap = CAP_ID_INVALID;
 	cap_id_t output_stream_cap = CAP_ID_INVALID;
+	cap_id_t context_cap = CAP_ID_INVALID;
 	cap_id_t thread_cap = CAP_ID_INVALID;
 	syscall_status_t status;
 	bool temporary_caps_released;
@@ -262,6 +265,14 @@ static bool bootstrap_launch_internal(const struct init_state* init, const char*
 			goto fail;
 		}
 	}
+	cap_id_t current_context = context_get_capability();
+	if (current_context != CAP_ID_INVALID) {
+		status = cap_delegate(current_context, process_info.pid, CONTEXT_DEFAULT_RIGHTS, &context_cap);
+		if (status != SYSCALL_STATUS_OK) {
+			printf("init: context capability delegation failed: %u\n", (unsigned)status);
+			goto fail;
+		}
+	}
 	status = delegate_output_stream(init, process_info.pid, delegatable_output, &output_stream_cap);
 	if (status != SYSCALL_STATUS_OK) {
 		printf("init: output stream delegation failed: %u\n", (unsigned)status);
@@ -282,6 +293,7 @@ static bool bootstrap_launch_internal(const struct init_state* init, const char*
 		.heap_size = loaded.heap_size,
 		.memory_allocator_cap = allocator_cap,
 		.registry_cap = registry_cap,
+		.context_cap = context_cap,
 		.capc = (uint32_t)startup_capability_count,
 		.capv_offset = sizeof(*startup),
 		.argc = (uint32_t)argc,
@@ -402,11 +414,13 @@ bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_pro
 	process_id_t manager_pid = PROCESS_PID_INVALID;
 	cap_id_t root_domain = CAP_ID_INVALID;
 	cap_id_t ready_cap = CAP_ID_INVALID;
+	cap_id_t context_cap = CAP_ID_INVALID;
 	syscall_status_t status;
 	bool launched;
 
 	if (init == NULL || out_process_cap == NULL || *out_process_cap != CAP_ID_INVALID ||
-			init->context_manager_cap != CAP_ID_INVALID || init->host_environment_cap != CAP_ID_INVALID)
+			init->context_manager_cap != CAP_ID_INVALID || init->host_environment_cap != CAP_ID_INVALID ||
+			context_get_capability() != CAP_ID_INVALID)
 		return false;
 	status = process_self_info(&self);
 	if (status != SYSCALL_STATUS_OK || self.pid == PROCESS_PID_INVALID) return false;
@@ -445,15 +459,22 @@ bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_pro
 	status = signal_wait(ready_cap, &message);
 	(void)signal_destroy(ready_cap);
 	if (status != SYSCALL_STATUS_OK || message.sender != manager_pid || message.payload.args[0] == CAP_ID_INVALID ||
-			message.payload.args[1] == CAP_ID_INVALID) {
-		(void)process_kill(*out_process_cap, PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);
-		(void)process_wait(*out_process_cap, NULL);
-		*out_process_cap = CAP_ID_INVALID;
-		return false;
+			message.payload.args[1] == CAP_ID_INVALID)
+		goto failed;
+	status = environment_create_context(message.payload.args[1], "initial", CONTEXT_DEFAULT_RIGHTS, &context_cap);
+	if (status != SYSCALL_STATUS_OK) goto failed;
+	if (context_set_capability(context_cap) != SYSCALL_STATUS_OK) {
+		(void)context_set_capability(CAP_ID_INVALID);
+		goto failed;
 	}
 	init->context_manager_cap = message.payload.args[0];
 	init->host_environment_cap = message.payload.args[1];
 	return true;
+failed:
+	(void)process_kill(*out_process_cap, PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);
+	(void)process_wait(*out_process_cap, NULL);
+	*out_process_cap = CAP_ID_INVALID;
+	return false;
 }
 
 bool bootstrap_launch(const struct init_state* init, const char* module_name, const char* description, size_t argc,

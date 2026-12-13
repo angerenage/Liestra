@@ -727,6 +727,7 @@ test_suites = hosted_test_suites + [
 		'sources': files(
 			'runtime_capability_state_test.c',
 			'../base/libc/string/strlcpy.c',
+			'../userspace/runtime/context.c',
 			'../userspace/runtime/filesystem.c',
 			'../userspace/runtime/registry.c',
 			'../userspace/system/display.c',

@@ -72,6 +72,7 @@ userspace_runtime_sources = files(
 	'runtime/registry.c',
 	'runtime/input.c',
 	'runtime/blob.c',
+	'runtime/context.c',
 	'runtime/stdio.c',
 	'runtime/startup.c',
 	'runtime/stream.c',
@@ -149,6 +150,7 @@ userspace_programs = []
 
 subdir('programs/vfs')
 userspace_link_libs += vfs_client
+subdir('programs/context_manager')
 subdir('programs/loader')
 subdir('programs/device_manager')
 subdir('lib/block')
@@ -167,7 +169,6 @@ subdir('programs/uname')
 subdir('programs/free')
 subdir('programs/shell')
 subdir('programs/registry')
-subdir('programs/context_manager')
 subdir('programs/init')
 subdir('programs/bootfs')
 subdir('programs/acpi_parser')

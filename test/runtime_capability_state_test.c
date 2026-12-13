@@ -7,6 +7,7 @@
 #include <base/syscall.h>
 
 #include <system/display.h>
+#include <runtime/context.h>
 #include <runtime/filesystem.h>
 #include <runtime/registry.h>
 #include <runtime/stream.h>
@@ -172,6 +173,13 @@ static bool setters_drop_replaced_grants_once(void) {
 			drop_count(10u) != 1u)
 		return false;
 	if (filesystem_set_working_directory(11u) != SYSCALL_STATUS_OK || drop_count(11u) != 0u) return false;
+	if (context_set_capability(12u) != SYSCALL_STATUS_OK || context_get_capability() != 12u) return false;
+	if (context_set_capability(13u) != SYSCALL_STATUS_OK || context_get_capability() != 13u || drop_count(12u) != 1u)
+		return false;
+	if (context_set_capability(13u) != SYSCALL_STATUS_OK || drop_count(13u) != 0u) return false;
+	if (context_set_capability(CAP_ID_INVALID) != SYSCALL_STATUS_OK || context_get_capability() != CAP_ID_INVALID ||
+			drop_count(13u) != 1u)
+		return false;
 	return true;
 }
 

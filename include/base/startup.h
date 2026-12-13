@@ -12,6 +12,7 @@
  * stdin, stdout, stderr, and the working directory respectively. The C runtime
  * installs them as process state and removes them from the capability arguments
  * exposed to main(). Invalid IDs represent unavailable standard resources.
+ * The runtime also installs registry_cap and context_cap before main().
  * argv_offset and argv_size describe exactly argc consecutive NUL-terminated
  * strings. Offsets are relative to this structure and zero for empty lists.
  * Application capability IDs, including invalid IDs, retain their positional order.
@@ -31,6 +32,7 @@ struct process_startup_info {
 	size_t heap_size;
 	cap_id_t memory_allocator_cap;
 	cap_id_t registry_cap;
+	cap_id_t context_cap;
 	uint32_t capc;
 	uint32_t capv_offset;
 	uint32_t argc;

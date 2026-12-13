@@ -16,7 +16,7 @@ On x86_64 the build also disables the red zone, requests stack realignment, and 
 
 1. Clear the linker-defined BSS interval.
 2. Reject a missing or short header, an empty heap interval, or an invalid allocator capability.
-3. Install the registry capability through `registry_set_capability()`.
+3. Install the registry and context capabilities through `registry_set_capability()` and `context_set_capability()`.
 4. Call `runtime_heap_init()` before any allocation.
 5. Call `runtime_startup_unpack()` to validate the variable startup payload and allocate `argv`.
 6. Transfer the three Stream IDs and working-directory ID into process-global client state.
