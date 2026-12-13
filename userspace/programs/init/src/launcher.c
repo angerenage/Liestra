@@ -11,6 +11,7 @@
 #include <base/startup.h>
 #include <base/thread.h>
 
+#include <protocol/context_manager.h>
 #include <protocol/filesystem.h>
 #include <protocol/terminal.h>
 #include <protocol/tty_session.h>
@@ -389,6 +390,69 @@ bool bootstrap_launch_registry(struct init_state* init, cap_id_t* out_process_ca
 		return false;
 	}
 	init->registry_cap = message.payload.args[0];
+	return true;
+}
+
+bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_process_cap) {
+	char init_pid_argument[32];
+	const char* arguments[] = {init_pid_argument};
+	struct program_capability_argument capabilities[CONTEXT_MANAGER_STARTUP_CAPABILITY_COUNT];
+	struct signal_message message;
+	struct self_info self;
+	process_id_t manager_pid = PROCESS_PID_INVALID;
+	cap_id_t root_domain = CAP_ID_INVALID;
+	cap_id_t ready_cap = CAP_ID_INVALID;
+	syscall_status_t status;
+	bool launched;
+
+	if (init == NULL || out_process_cap == NULL || *out_process_cap != CAP_ID_INVALID ||
+			init->context_manager_cap != CAP_ID_INVALID || init->host_environment_cap != CAP_ID_INVALID)
+		return false;
+	status = process_self_info(&self);
+	if (status != SYSCALL_STATUS_OK || self.pid == PROCESS_PID_INVALID) return false;
+	if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
+	if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
+	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
+	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
+	if (snprintf(init_pid_argument, sizeof(init_pid_argument), "%llu", (unsigned long long)self.pid) <= 0) return false;
+	status = kernel_resource_acquire(init->kernel_resources_cap, KERNEL_RESOURCE_TYPE_PROCESS_DOMAIN, &root_domain);
+	if (status != SYSCALL_STATUS_OK) return false;
+	status = signal_create(&ready_cap);
+	if (status != SYSCALL_STATUS_OK) {
+		(void)cap_drop(root_domain);
+		return false;
+	}
+	capabilities[CONTEXT_MANAGER_STARTUP_ROOT_DOMAIN] =
+			(struct program_capability_argument){.capability = root_domain, .rights = PROCESS_DOMAIN_FULL_RIGHTS};
+	capabilities[CONTEXT_MANAGER_STARTUP_READY] =
+			(struct program_capability_argument){.capability = ready_cap, .rights = CAP_SIGNAL};
+	launched = bootstrap_launch_internal(init,
+			"context_manager.elf",
+			"context manager",
+			1u,
+			arguments,
+			CONTEXT_MANAGER_STARTUP_CAPABILITY_COUNT,
+			capabilities,
+			BOOTSTRAP_INPUT_NONE,
+			false,
+			&manager_pid,
+			out_process_cap);
+	(void)cap_drop(root_domain);
+	if (!launched) {
+		(void)signal_destroy(ready_cap);
+		return false;
+	}
+	status = signal_wait(ready_cap, &message);
+	(void)signal_destroy(ready_cap);
+	if (status != SYSCALL_STATUS_OK || message.sender != manager_pid || message.payload.args[0] == CAP_ID_INVALID ||
+			message.payload.args[1] == CAP_ID_INVALID) {
+		(void)process_kill(*out_process_cap, PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);
+		(void)process_wait(*out_process_cap, NULL);
+		*out_process_cap = CAP_ID_INVALID;
+		return false;
+	}
+	init->context_manager_cap = message.payload.args[0];
+	init->host_environment_cap = message.payload.args[1];
 	return true;
 }
 

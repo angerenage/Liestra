@@ -50,6 +50,7 @@ uint64_t supervisor_dependent_mask(enum supervised_process_id provider) {
 		       SUPERVISED_BIT(SUPERVISED_TEXT_INPUT) | SUPERVISED_BIT(SUPERVISED_SHELL);
 	case SUPERVISED_BOOTFS:
 	case SUPERVISED_LOADER:
+	case SUPERVISED_CONTEXT_MANAGER:
 	case SUPERVISED_SHELL:
 	case SUPERVISED_PROCESS_COUNT:
 	default:

@@ -782,6 +782,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 	struct init_configuration configuration;
 	struct supervised_process processes[SUPERVISED_PROCESS_COUNT] = {
 		[SUPERVISED_REGISTRY] = {.description = "registry"},
+		[SUPERVISED_CONTEXT_MANAGER] = {.description = "context manager"},
 		[SUPERVISED_VFS] = {.description = "VFS"},
 		[SUPERVISED_BOOTFS] = {.description = "bootfs"},
 		[SUPERVISED_TERMINAL] = {.description = "terminal"},
@@ -847,6 +848,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 	bool bootfs_mounted = false;
 	bool bootfs_at_root = true;
 	bool bootfs_started = false;
+	bool context_manager_started = false;
 	bool configuration_loaded = false;
 	bool configured_mounts_ready = false;
 	struct configured_mount_binding configured_mounts[INIT_CONFIGURATION_MAX_MOUNTS] = {0};
@@ -933,6 +935,20 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 		}
 		if (processes[SUPERVISED_REGISTRY].state != SUPERVISED_PROCESS_RUNNING) goto wait_for_event;
 		if (registry_restart_pending) goto wait_for_event;
+		if (!context_manager_started && processes[SUPERVISED_CONTEXT_MANAGER].state == SUPERVISED_PROCESS_STOPPED) {
+			cap_id_t process_cap = CAP_ID_INVALID;
+			process_begin_launch(&processes[SUPERVISED_CONTEXT_MANAGER]);
+			bool launched = bootstrap_launch_context_manager(init, &process_cap);
+			if (!process_finish_launch(&processes[SUPERVISED_CONTEXT_MANAGER],
+						SUPERVISED_CONTEXT_MANAGER,
+						self.self_cap,
+						supervisor_control,
+						launched,
+						process_cap))
+				return 1;
+			context_manager_started = processes[SUPERVISED_CONTEXT_MANAGER].state == SUPERVISED_PROCESS_RUNNING;
+			continue;
+		}
 		if (!registry_watches_ready) {
 			bool watched = true;
 			for (size_t i = 0u; i < sizeof(watched_services) / sizeof(watched_services[0]); i++)
@@ -1291,6 +1307,9 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				init->registry_cap = CAP_ID_INVALID;
 				registry_restart_pending = false;
 				registry_watches_ready = false;
+				context_manager_started = false;
+				init->context_manager_cap = CAP_ID_INVALID;
+				init->host_environment_cap = CAP_ID_INVALID;
 				vfs_started = false;
 				vfs_ready = false;
 				bootfs_started = false;
@@ -1315,6 +1334,11 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 					if (processes[id].state == SUPERVISED_PROCESS_DISABLED)
 						processes[id].state = SUPERVISED_PROCESS_STOPPED;
 				}
+				break;
+			case SUPERVISED_CONTEXT_MANAGER:
+				context_manager_started = false;
+				init->context_manager_cap = CAP_ID_INVALID;
+				init->host_environment_cap = CAP_ID_INVALID;
 				break;
 			case SUPERVISED_VFS:
 				vfs_started = false;
