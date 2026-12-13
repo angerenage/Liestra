@@ -4,13 +4,11 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 #include <base/kernel_resource.h>
 #include <base/startup.h>
 
 #include <protocol/device_manager.h>
-#include <protocol/loader.h>
 #include <protocol/terminal.h>
 #include <protocol/vfs.h>
 #include <system/capability.h>
@@ -24,8 +22,6 @@
 #define DEVICE_MANAGER_FILE_PATH "/boot/device_manager.elf"
 #define DEVICE_MANAGER_PROCESS_NAME "device-manager"
 #define DEVICE_MANAGER_LOADER_SERVICE "elf64"
-#define LOADER_PROTOCOL_VERSION_MAJOR 1u
-#define LOADER_PROTOCOL_VERSION_MINOR 0u
 #define TERMINAL_PROTOCOL_VERSION_MAJOR 1u
 #define TERMINAL_PROTOCOL_VERSION_MINOR 0u
 #define VFS_PROTOCOL_VERSION_MAJOR 1u
@@ -69,75 +65,6 @@ static syscall_status_t device_manager_output_stream(
 	return SYSCALL_STATUS_OK;
 }
 
-static syscall_status_t device_manager_load(
-		const struct registry_service_handle* loader, cap_id_t file_cap, struct program_load_result* out_load) {
-	struct {
-		struct loader_v1_load_request request;
-		char name[sizeof(DEVICE_MANAGER_PROCESS_NAME) - 1u];
-	} payload = {
-		.request = {
-			.header = {.op = LOADER_V1_OP_LOAD},
-			.name_size = sizeof(DEVICE_MANAGER_PROCESS_NAME) - 1u,
-		},
-	};
-	struct loader_v1_load_response response = {.load_cap = CAP_ID_INVALID, .process_id = PROCESS_PID_INVALID};
-	struct self_info self = {0};
-	cap_id_t delegated_file = CAP_ID_INVALID;
-	cap_id_t delegated_domain = CAP_ID_INVALID;
-	size_t response_size = 0u;
-	syscall_status_t cleanup_status;
-	syscall_status_t status;
-
-	if (loader == NULL || loader->capability == CAP_ID_INVALID || loader->owner == PROCESS_PID_INVALID ||
-			file_cap == CAP_ID_INVALID || out_load == NULL)
-		return SYSCALL_STATUS_BAD_ARGUMENT;
-	*out_load = (struct program_load_result){
-		.load_cap = CAP_ID_INVALID,
-		.process_id = PROCESS_PID_INVALID,
-	};
-	status = process_self_info(&self);
-	if (status == SYSCALL_STATUS_OK && self.domain_cap == CAP_ID_INVALID) status = SYSCALL_STATUS_FAILED;
-	if (status == SYSCALL_STATUS_OK)
-		status = cap_delegate(file_cap, loader->owner, LOADER_V1_FILE_CAP_RIGHTS, &delegated_file);
-	if (status == SYSCALL_STATUS_OK)
-		status = cap_delegate(self.domain_cap, loader->owner, LOADER_V1_DOMAIN_CAP_RIGHTS, &delegated_domain);
-	if (status == SYSCALL_STATUS_OK) {
-		payload.request.file_cap = delegated_file;
-		payload.request.domain_cap = delegated_domain;
-		memcpy(payload.name, DEVICE_MANAGER_PROCESS_NAME, sizeof(payload.name));
-		status = cap_call(loader->capability,
-				&payload,
-				sizeof(payload.request) + sizeof(payload.name),
-				&response,
-				sizeof(response),
-				&response_size);
-	}
-	if (delegated_file != CAP_ID_INVALID) {
-		cleanup_status = cap_revoke(delegated_file, 0u);
-		if (status == SYSCALL_STATUS_OK && cleanup_status != SYSCALL_STATUS_OK) status = cleanup_status;
-	}
-	if (delegated_domain != CAP_ID_INVALID) {
-		cleanup_status = cap_revoke(delegated_domain, 0u);
-		if (status == SYSCALL_STATUS_OK && cleanup_status != SYSCALL_STATUS_OK) status = cleanup_status;
-	}
-	const cap_id_t caps[] = {self.domain_cap, self.main_thread_cap, self.address_space_cap, self.self_cap};
-	for (size_t i = 0u; i < sizeof(caps) / sizeof(caps[0]); i++) {
-		if (caps[i] == CAP_ID_INVALID) continue;
-		cleanup_status = cap_drop(caps[i]);
-		if (status == SYSCALL_STATUS_OK && cleanup_status != SYSCALL_STATUS_OK) status = cleanup_status;
-	}
-	if (status != SYSCALL_STATUS_OK || response_size != sizeof(response) || response.load_cap == CAP_ID_INVALID ||
-			response.process_id == PROCESS_PID_INVALID) {
-		if (response.load_cap != CAP_ID_INVALID) (void)program_cancel(response.load_cap);
-		return status == SYSCALL_STATUS_OK ? SYSCALL_STATUS_FAILED : status;
-	}
-	*out_load = (struct program_load_result){
-		.load_cap = response.load_cap,
-		.process_id = response.process_id,
-	};
-	return SYSCALL_STATUS_OK;
-}
-
 static syscall_status_t device_manager_optional_resource(
 		const struct init_state* init, enum kernel_resource_type type, cap_id_t* out_cap) {
 	syscall_status_t status;
@@ -148,19 +75,12 @@ static syscall_status_t device_manager_optional_resource(
 }
 
 enum device_manager_launch_result device_manager_launch(const struct init_state* init, cap_id_t* out_process_cap) {
-	static const struct registry_protocol_query loader_query = {
-		.namespace_path = PROGRAM_LOADER_NAMESPACE,
-		.protocol = LOADER_PROTOCOL_NAME,
-		.major = LOADER_PROTOCOL_VERSION_MAJOR,
-		.minor = LOADER_PROTOCOL_VERSION_MINOR,
-	};
 	static const struct registry_protocol_query vfs_query = {
 		.namespace_path = VFS_NAMESPACE,
 		.protocol = VFS_PROTOCOL_NAME,
 		.major = VFS_PROTOCOL_VERSION_MAJOR,
 		.minor = VFS_PROTOCOL_VERSION_MINOR,
 	};
-	struct registry_service_handle loader = {.capability = CAP_ID_INVALID};
 	struct registry_service_handle vfs = {.capability = CAP_ID_INVALID};
 	struct filesystem_node_handle executable = {.capability = CAP_ID_INVALID};
 	struct filesystem_call_result open_result;
@@ -183,20 +103,10 @@ enum device_manager_launch_result device_manager_launch(const struct init_state*
 
 	if (init == NULL || out_process_cap == NULL || *out_process_cap != CAP_ID_INVALID)
 		return DEVICE_MANAGER_LAUNCH_FAILED;
-	registry_status = registry_acquire(&loader_query, DEVICE_MANAGER_LOADER_SERVICE, &loader).status;
+	registry_status = registry_acquire(&vfs_query, VFS_SERVICE_NAME, &vfs).status;
 	if (registry_status == REGISTRY_STATUS_NOT_FOUND) return DEVICE_MANAGER_LAUNCH_UNAVAILABLE;
 	if (registry_status != REGISTRY_STATUS_OK) {
-		printf("init: device manager loader acquisition failed: %u\n", (unsigned)registry_status);
-		return DEVICE_MANAGER_LAUNCH_FAILED;
-	}
-	registry_status = registry_acquire(&vfs_query, VFS_SERVICE_NAME, &vfs).status;
-	if (registry_status == REGISTRY_STATUS_NOT_FOUND) {
-		if (!device_manager_drop_capability(&loader.capability, "loader")) return DEVICE_MANAGER_LAUNCH_FAILED;
-		return DEVICE_MANAGER_LAUNCH_UNAVAILABLE;
-	}
-	if (registry_status != REGISTRY_STATUS_OK) {
 		printf("init: device manager VFS acquisition failed: %u\n", (unsigned)registry_status);
-		(void)device_manager_drop_capability(&loader.capability, "loader");
 		return DEVICE_MANAGER_LAUNCH_FAILED;
 	}
 	open_result = vfs_open(vfs.capability,
@@ -213,11 +123,15 @@ enum device_manager_launch_result device_manager_launch(const struct init_state*
 		                                                           : open_result.transport_status;
 	}
 	else {
-		status = device_manager_load(&loader, executable.capability, &loaded);
+		status = program_load(DEVICE_MANAGER_LOADER_SERVICE,
+				executable.capability,
+				DEVICE_MANAGER_PROCESS_NAME,
+				sizeof(DEVICE_MANAGER_PROCESS_NAME) - 1u,
+				&loaded);
 	}
 	if (!device_manager_drop_capability(&executable.capability, "executable file")) temporary_caps_released = false;
 	if (!device_manager_drop_capability(&vfs.capability, "VFS")) temporary_caps_released = false;
-	if (!device_manager_drop_capability(&loader.capability, "loader")) temporary_caps_released = false;
+	if (status == SYSCALL_STATUS_UNAVAILABLE && temporary_caps_released) return DEVICE_MANAGER_LAUNCH_UNAVAILABLE;
 	if (status != SYSCALL_STATUS_OK || !temporary_caps_released) {
 		if (status != SYSCALL_STATUS_OK) printf("init: device manager load failed: %u\n", (unsigned)status);
 		if (loaded.load_cap != CAP_ID_INVALID) (void)program_cancel(loaded.load_cap);
