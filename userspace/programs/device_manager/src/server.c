@@ -13,7 +13,7 @@
 #include <system/process.h>
 #include <system/signal.h>
 #include <runtime/log.h>
-#include <runtime/registry.h>
+#include <runtime/registry_publication.h>
 #include <runtime/vfs.h>
 
 #define DEVICE_MANAGER_CONTROL_OBJECT_ID (DEVICE_INTERNAL_OBJECT_BASE + 3u)

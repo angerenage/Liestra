@@ -43,19 +43,24 @@ syscall_result_t cap_call_syscall(
 	return syscall_result_ok(info_size);
 }
 
+static struct registry_view view;
 static enum registry_status validate(void) {
-	return registry_context_validate(10u, 40u, 30u, 20u);
+	return registry_context_resolve(10u, 40u, 30u, 20u, REGISTRY_CONTEXT_PROOF_RIGHTS, &view);
 }
 
 Test(registry_context, resolves_context_from_authenticated_grant) {
 	cr_assert_eq(validate(), REGISTRY_STATUS_OK);
 	cr_assert_eq(validation_calls, 1u);
 	cr_assert_eq(info_calls, 1u);
+	cr_assert_eq(view.context, 4u);
+	cr_assert_eq(view.environment, 2u);
 }
 
 Test(registry_context, requires_provider_and_context) {
-	cr_assert_eq(registry_context_validate(10u, CAP_ID_INVALID, 30u, 20u), REGISTRY_STATUS_DENIED);
-	cr_assert_eq(registry_context_validate(10u, 40u, 30u, CAP_ID_INVALID), REGISTRY_STATUS_DENIED);
+	cr_assert_eq(registry_context_resolve(10u, CAP_ID_INVALID, 30u, 20u, REGISTRY_CONTEXT_PROOF_RIGHTS, &view),
+			REGISTRY_STATUS_DENIED);
+	cr_assert_eq(registry_context_resolve(10u, 40u, 30u, CAP_ID_INVALID, REGISTRY_CONTEXT_PROOF_RIGHTS, &view),
+			REGISTRY_STATUS_DENIED);
 	cr_assert_eq(validation_calls, 0u);
 	cr_assert_eq(info_calls, 0u);
 }

@@ -14,7 +14,7 @@
 #include <system/signal.h>
 #include <system/thread.h>
 #include <system/time.h>
-#include <runtime/registry.h>
+#include <runtime/registry_publication.h>
 
 enum { TIME_OBJECT_ID = 1u, NANOSECONDS_PER_SECOND = 1000000000ull };
 

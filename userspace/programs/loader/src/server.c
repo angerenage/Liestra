@@ -19,7 +19,7 @@
 #include <system/signal.h>
 #include <system/trace.h>
 #include <runtime/program.h>
-#include <runtime/registry.h>
+#include <runtime/registry_publication.h>
 
 #include "lifecycle.h"
 #include "load.h"

@@ -1,47 +1,21 @@
 # Advertisement and service discovery
 
-An advertisement is a `struct registry_advertisement` in `userspace/programs/registry/src/registry.c`. It stores a copied selector, minor version, authenticated owner PID, a capability grant targeted at the registry process, a private liveness object ID, a client-rights mask, and the next list pointer.
+All advertisements reference factories, never a service grant to be distributed directly. Each record stores the selector and minor revision, authenticated owner, scope, factory grant, public and maximum grant masks, an owner-liveness object and a publication guard. The factory grant is a live direct delegation from the advertiser with `REGISTRY_FACTORY_RIGHTS` (`CAP_CALL | CAP_DELEGATE`). The registry does not call the factory during registration. The public mask plus `CAP_DELEGATE` must fit the maximum grant mask.
 
-## Advertising a service
+Registration and withdrawal preserve the prepare/reply/commit boundary. A conflict at the same scope is owner-specific. A successful replacement drops the displaced factory grant and unpublishes its authority guard, without affecting already acquired services. The same [scope rules](contextual-discovery.md) apply to all operations.
 
-`registry_advertise_with_rights()` in `userspace/runtime/registry.c` uses the installed [Global publication authority](publication-authority.md) and performs these steps:
+## Factory protocol
 
-1. Require nonzero client rights and registry rights containing both the client mask and `CAP_DELEGATE`.
-2. Obtain the registry PID through `REGISTRY_OP_GET_INFO`, or use the process-local cached result.
-3. Delegate the service capability to that PID with the requested registry rights.
-4. Send `REGISTRY_OP_ADVERTISE` with the delegated capability ID and public client-rights mask.
-5. Revoke the delegated child if the transport or protocol operation fails.
+`REGISTRY_FACTORY_OP_ACQUIRE` supplies an exact context grant forwarded by the registry with `REGISTRY_FACTORY_CONTEXT_RIGHTS` (`CAP_CALL | CAP_READ | CAP_DERIVE`) and the requested transit rights (client rights plus `CAP_DELEGATE`). The factory must authenticate the registry caller. It constructs a service grant or selects an existing source and delegates the exact transit rights to the registry. A factory can refuse using a transport status such as `SYSCALL_STATUS_UNAVAILABLE`. An independent service grant is allowed; context-bound resources should derive from the forwarded context grant, never from a cached unrelated context. The kernel checks delegation and derivation rights, but the provider chooses the service grant's lineage.
 
-`registry_advertise()` uses `client_rights | CAP_DELEGATE` as the registry rights. Providers that need the registry to retain broader authority use the explicit form. The terminal service, for example, retains `CAP_MANAGE` in the registry grant while advertising a smaller client mask.
+The factory returns the delegated capability ID, not its own factory capability. The registry verifies that the grant is live, targets itself, has the exact mask, and is a direct delegation from the advertiser. The source must remain live until `REGISTRY_FACTORY_OP_FINISH`. That idempotent operation, keyed by the forwarded context ID, lets a dynamic factory drop its temporary source and any remaining forwarded context grant, including after a refused or malformed acquisition. A factory must not revoke successful descendants when removing its temporaries. It must retract a delegated result if its own reply cannot be delivered. A fixed-service factory retains its source and has no work to perform at finish. The handshake exists to avoid a race between dropping a temporary source and verifying direct delegation.
 
-The server takes ownership from `cap_request.caller`, not from request data. `registry_state_advertise_prepare()` verifies the exact live direct delegation from that caller to the registry process. It also performs a temporary delegation back to the registry with the advertised client mask. This requires the retained grant to hold `CAP_DELEGATE` and every advertised client right. The temporary grant is dropped before state changes. Invalid or insufficient grants are rejected instead of creating records that later acquisition cannot use. A new selector also receives a private non-callable liveness object published to the authenticated owner. Every advertisement is additionally guarded by a registry-owned liveness object derived from the exact publication grant.
+The registry executes factory calls outside its serialized catalogue loop using bounded detached workers. The worker takes an independent call grant on the selected factory and checks the publication guard and context before and after the invocation. After validation and finish it delegates the requested rights to the authenticated client (or init's requested target), drops the context proof before reply, and drops the returned transit grant after reply. If delivery fails it revokes the new client grant before dropping the transit grant. No acquired service is cached, and normal service operations never pass through the registry. A blocked factory consumes a worker slot, not the catalogue thread; the current limit is 32 admitted invocations, with no timeout yet.
 
-An existing selector owned by another PID returns `REGISTRY_STATUS_CONFLICT`. The same owner may replace its record. An exact repeat of minor version, capability ID, rights and publication grant is idempotent. A change remains detached from the advertisement list until the response is accepted by `channel_reply()`. Acknowledgement commits the prepared record, retains the existing owner-liveness object during replacement, replaces the publication guard, releases a displaced service grant, and notifies watches. Reply rejection discards the prepared record and its new guard, leaving the prior advertisement unchanged.
+## Existing fixed services
 
-## Acquiring a service
-
-After [context validation](contextual-discovery.md), `registry_state_acquire()` validates the query and service name, removes invalid advertisements, then finds the named compatible record. `grant_advertisement()` delegates exactly `client_rights` from the registry-held grant to the authenticated caller.
-
-The returned `registry_service_handle` contains:
-
-- selector, minor version, and advertised rights
-- the PID that originally advertised the record
-- the new capability ID targeted at the caller
-
-The owner PID is metadata. It is not revalidated during acquisition and does not keep the provider process alive. The capability routes directly to the advertised object, so later service calls do not pass through the registry.
-
-If the reply cannot be delivered, the server revokes the newly created client grant. A successful caller owns the grant and must drop or revoke it according to the service protocol.
+`registry_advertise()`, `registry_advertise_with_rights()` and `registry_advertise_with_authority()` are provider-side conveniences in the `registry_publication_dep` library (`userspace/programs/registry/lib/`). Publishers include `<runtime/registry_publication.h>`, discovery-only clients continue to include `<runtime/registry.h>`. They create a factory on a shared provider-local worker endpoint, retain a delegated copy of the source grant with the specified maximum rights, and register it using the same factory advertisement request. Each acquisition delegates from that source independently of the context. The worker is separate from the provider's ordinary dispatcher, so a provider can acquire services while serving its own fixed factories. Zero factory grants retire the factory and drop its source; existing client grants survive normal drop reparenting. A revoked source is detected on invocation and retires the factory. There is no direct service advertisement fallback.
 
 ## Privileged grants
 
-`REGISTRY_OP_GRANT` delegates a named service directly to an arbitrary target PID. `dispatch_request()` permits it only when the authenticated caller equals the init PID supplied at registry startup and a valid context is presented.
-
-Unlike ordinary acquire, `registry_state_grant()` does not clamp requested rights to `client_rights`. The kernel still requires the request to be a subset of the broader grant retained by the registry. Init uses this operation when placing service capabilities into a new process rather than first acquiring them for itself.
-
-## Withdrawal and existing clients
-
-Withdrawal preparation requires the exact selector and the authenticated owner PID. Another process receives `REGISTRY_STATUS_DENIED` even if it holds authority over the same service object. An acknowledged response drops the registry-held grant, removes the liveness object and record, notifies watches, and frees the record. Reply rejection leaves the advertisement in place.
-
-When an owner exits, its private liveness grant reaches zero and produces a registry channel event. The server removes the matching advertisement, drops its retained service grant, and notifies watches. This owner cleanup does not depend on the service capability becoming invalid, so advertisements of kernel objects cannot outlive their logical provider.
-
-Dropping the registry grant does not revoke grants already delegated to clients. Core capability removal reparents descendants around a dropped node. Replacement has the same property. Withdrawal and replacement therefore stop new discovery but do not invalidate existing service handles. A provider that needs revocation must use the capability system directly.
+`REGISTRY_OP_GRANT` remains restricted to the init PID. It uses the same contextual selection and factory invocation with explicit target and requested rights bounded by the advertisement's maximum grant mask. A factory can reject the requested rights. Ordinary acquisition always requests the advertised public mask. Withdrawal, publication revocation and replacement prevent future acquisitions, not use of previously issued grants, context-derived grants follow their own capability ancestry.

@@ -8,7 +8,7 @@
 #include <system/process.h>
 #include <system/process_domain.h>
 #include <system/signal.h>
-#include <runtime/registry.h>
+#include <runtime/registry_publication.h>
 
 #define CONTEXT_MANAGER_PROTOCOL_VERSION_MAJOR 1u
 #define CONTEXT_MANAGER_PROTOCOL_VERSION_MINOR 0u

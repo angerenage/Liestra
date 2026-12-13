@@ -26,8 +26,46 @@ static bool reply_request(
 	return false;
 }
 
-static enum registry_status validate_context(const struct cap_request* request, cap_id_t context) {
-	return registry_context_validate(registry_self_cap, context_provider_cap, request->caller, context);
+static enum registry_status validate_context(
+		const struct cap_request* request, cap_id_t context, cap_rights_t rights, struct registry_view* view) {
+	return registry_context_resolve(registry_self_cap, context_provider_cap, request->caller, context, rights, view);
+}
+
+static enum registry_status validate_scope(const struct cap_request* request, enum registry_scope scope,
+		cap_id_t authority, bool advertise, struct registry_scope_key* key) {
+	if (scope == REGISTRY_SCOPE_GLOBAL) {
+		if (authority != CAP_ID_INVALID || request->object_id != REGISTRY_GLOBAL_PUBLICATION_OBJECT_ID ||
+				(request->rights & CAP_WRITE) == 0u ||
+				(advertise && !registry_publication_allows_global(request->object_id, request->rights)))
+			return REGISTRY_STATUS_DENIED;
+		*key = (struct registry_scope_key){.scope = REGISTRY_SCOPE_GLOBAL};
+		return REGISTRY_STATUS_OK;
+	}
+	if (request->object_id != REGISTRY_SERVICE_OBJECT_ID) return REGISTRY_STATUS_DENIED;
+	return registry_scope_resolve(registry_self_cap, context_provider_cap, request->caller, authority, scope, key);
+}
+
+static enum registry_status start_acquisition(const struct cap_request* request, cap_id_t context,
+		const struct registry_protocol_query* query, const char* service, process_id_t target, cap_rights_t rights,
+		bool privileged) {
+	struct registry_view view;
+	struct registry_factory_job job = {
+		.self = registry_self_cap,
+		.call_id = request->call_id,
+		.target = target,
+		.context = context,
+		.rights = rights,
+		.privileged = privileged,
+	};
+	enum registry_status status = validate_context(request, context, REGISTRY_ACQUIRE_CONTEXT_RIGHTS, &view);
+	if (status != REGISTRY_STATUS_OK) return status;
+	status = registry_state_select(registry_pid, &view, query, service, &job);
+	if (status == REGISTRY_STATUS_OK) {
+		status = registry_factory_start(&job);
+		if (status != REGISTRY_STATUS_OK) (void)cap_drop(job.factory);
+	}
+	if (status != REGISTRY_STATUS_OK) (void)cap_drop(context);
+	return status;
 }
 
 static bool dispatch_request(const struct cap_request* request, const void* data) {
@@ -72,21 +110,27 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 		const struct registry_advertise_request* advertise = data;
 		struct registry_advertise_transaction* transaction = NULL;
 		struct registry_response response;
-		bool replied;
+		struct registry_scope_key scope;
 		if (request->request_size != sizeof(*advertise) || request->response_capacity < sizeof(response))
 			return reply_request(request->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
-		response.status = REGISTRY_STATUS_DENIED;
-		if (registry_publication_allows_direct(request->object_id, request->rights))
+		response.status = validate_scope(request, advertise->scope, advertise->authority, true, &scope);
+		bool local = response.status == REGISTRY_STATUS_OK && scope.scope != REGISTRY_SCOPE_GLOBAL;
+		if (response.status == REGISTRY_STATUS_OK) {
 			response.status = registry_state_advertise_prepare(registry_pid,
 					request->caller,
-					request->cap_id,
+					local ? advertise->authority : request->cap_id,
+					&scope,
 					&advertise->selector,
 					advertise->minor,
-					advertise->capability,
+					advertise->factory,
 					advertise->registry_rights,
 					advertise->client_rights,
 					&transaction);
-		replied = reply_request(request->call_id, &response, sizeof(response), SYSCALL_STATUS_OK);
+		}
+		/* The guard survives removal of the temporary local proof. Do not revoke it. */
+		if (local && cap_drop(advertise->authority) != SYSCALL_STATUS_OK && response.status == REGISTRY_STATUS_OK)
+			response.status = REGISTRY_STATUS_DENIED;
+		bool replied = reply_request(request->call_id, &response, sizeof(response), SYSCALL_STATUS_OK);
 		registry_state_advertise_finish(transaction, replied && response.status == REGISTRY_STATUS_OK);
 		return replied;
 	}
@@ -94,46 +138,39 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 		const struct registry_withdraw_request* withdraw = data;
 		struct registry_withdraw_transaction* transaction = NULL;
 		struct registry_response response;
-		bool replied;
+		struct registry_scope_key scope;
 		if (request->request_size != sizeof(*withdraw) || request->response_capacity < sizeof(response))
 			return reply_request(request->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
-		response.status = REGISTRY_STATUS_DENIED;
-		if (request->object_id == REGISTRY_GLOBAL_PUBLICATION_OBJECT_ID && (request->rights & CAP_WRITE) != 0u)
-			response.status = registry_state_withdraw_prepare(request->caller, &withdraw->selector, &transaction);
-		replied = reply_request(request->call_id, &response, sizeof(response), SYSCALL_STATUS_OK);
+		response.status = validate_scope(request, withdraw->scope, withdraw->authority, false, &scope);
+		if (response.status == REGISTRY_STATUS_OK) {
+			response.status =
+					registry_state_withdraw_prepare(request->caller, &scope, &withdraw->selector, &transaction);
+			if (scope.scope != REGISTRY_SCOPE_GLOBAL) (void)cap_drop(withdraw->authority);
+		}
+		bool replied = reply_request(request->call_id, &response, sizeof(response), SYSCALL_STATUS_OK);
 		registry_state_withdraw_finish(transaction, replied && response.status == REGISTRY_STATUS_OK);
 		return replied;
 	}
 	case REGISTRY_OP_ACQUIRE: {
 		const struct registry_acquire_request* acquire = data;
 		struct registry_acquire_response response = {0};
-		bool replied;
 		if (request->request_size != sizeof(*acquire) || request->response_capacity < sizeof(response))
 			return reply_request(request->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
-		response.status = validate_context(request, acquire->context_cap);
-		if (response.status == REGISTRY_STATUS_OK)
-			response.status =
-					registry_state_acquire(request->caller, &acquire->query, acquire->service, &response.handle);
-		replied = reply_request(request->call_id, &response, sizeof(response), SYSCALL_STATUS_OK);
-		if (!replied && response.status == REGISTRY_STATUS_OK && response.handle.capability != CAP_ID_INVALID)
-			(void)cap_revoke(response.handle.capability, 0u);
-		return replied;
+		response.status = start_acquisition(
+				request, acquire->context_cap, &acquire->query, acquire->service, request->caller, 0u, false);
+		if (response.status == REGISTRY_STATUS_OK) return true; /* worker replies */
+		return reply_request(request->call_id, &response, sizeof(response), SYSCALL_STATUS_OK);
 	}
 	case REGISTRY_OP_GRANT: {
 		const struct registry_grant_request* grant = data;
-		struct registry_grant_response response = {0};
-		bool replied;
+		struct registry_grant_response response = {.status = REGISTRY_STATUS_DENIED};
 		if (request->request_size != sizeof(*grant) || request->response_capacity < sizeof(response))
 			return reply_request(request->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
-		if (request->caller != init_pid) response.status = REGISTRY_STATUS_DENIED;
-		else response.status = validate_context(request, grant->context_cap);
-		if (response.status == REGISTRY_STATUS_OK)
-			response.status = registry_state_grant(
-					grant->target, &grant->query, grant->service, grant->rights, &response.capability);
-		replied = reply_request(request->call_id, &response, sizeof(response), SYSCALL_STATUS_OK);
-		if (!replied && response.status == REGISTRY_STATUS_OK && response.capability != CAP_ID_INVALID)
-			(void)cap_revoke(response.capability, 0u);
-		return replied;
+		if (request->caller == init_pid)
+			response.status = start_acquisition(
+					request, grant->context_cap, &grant->query, grant->service, grant->target, grant->rights, true);
+		if (response.status == REGISTRY_STATUS_OK) return true; /* worker replies */
+		return reply_request(request->call_id, &response, sizeof(response), SYSCALL_STATUS_OK);
 	}
 	case REGISTRY_OP_ENUMERATE: {
 		const struct registry_enumerate_request* enumerate = data;
@@ -154,9 +191,11 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 		}
 		response->returned = 0u;
 		response->total = 0u;
-		response->status = validate_context(request, enumerate->context_cap);
+		struct registry_view view;
+		response->status = validate_context(request, enumerate->context_cap, REGISTRY_CONTEXT_PROOF_RIGHTS, &view);
 		if (response->status == REGISTRY_STATUS_OK)
-			response->status = registry_state_enumerate(&enumerate->query,
+			response->status = registry_state_enumerate(&view,
+					&enumerate->query,
 					enumerate->offset,
 					enumerate->size,
 					response->entries,
@@ -185,9 +224,11 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 		}
 		response->returned = 0u;
 		response->total = 0u;
-		response->status = validate_context(request, browse->context_cap);
+		struct registry_view view;
+		response->status = validate_context(request, browse->context_cap, REGISTRY_CONTEXT_PROOF_RIGHTS, &view);
 		if (response->status == REGISTRY_STATUS_OK)
-			response->status = registry_state_browse(browse->namespace_path,
+			response->status = registry_state_browse(&view,
+					browse->namespace_path,
 					browse->offset,
 					browse->size,
 					response->entries,
@@ -204,7 +245,8 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 		bool replied;
 		if (request->request_size != sizeof(*watch) || request->response_capacity < sizeof(response))
 			return reply_request(request->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
-		response.status = validate_context(request, watch->context_cap);
+		struct registry_view view;
+		response.status = validate_context(request, watch->context_cap, REGISTRY_CONTEXT_PROOF_RIGHTS, &view);
 		if (response.status == REGISTRY_STATUS_OK) {
 			bool valid = false;
 			syscall_status_t status = process_validate_delegated_capability(
@@ -214,6 +256,7 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 		}
 		if (response.status == REGISTRY_STATUS_OK)
 			response.status = registry_state_watch(request->caller,
+					&view,
 					&watch->query,
 					watch->context_cap,
 					watch->signal_capability,

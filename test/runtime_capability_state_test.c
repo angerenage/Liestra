@@ -71,8 +71,18 @@ syscall_status_t cap_valid(cap_id_t capability, bool* out_valid) {
 	return SYSCALL_STATUS_OK;
 }
 
+/* Static factory workers are tested separately from runtime state replacement. */
+syscall_status_t registry_static_factory_create(
+		process_id_t registry_pid, cap_id_t service, cap_rights_t rights, cap_id_t* out_factory) {
+	(void)registry_pid;
+	(void)service;
+	(void)rights;
+	*out_factory = CAP_ID_INVALID;
+	return SYSCALL_STATUS_FAILED;
+}
+
 syscall_status_t cap_delegate(cap_id_t source, process_id_t target, cap_rights_t rights, cap_id_t* out_capability) {
-	bool context = rights == REGISTRY_CONTEXT_PROOF_RIGHTS;
+	bool context = rights == REGISTRY_CONTEXT_PROOF_RIGHTS || rights == REGISTRY_ACQUIRE_CONTEXT_RIGHTS;
 	last_delegate_target = target;
 	if (context) last_context_source = source;
 	if (out_capability != NULL) *out_capability = context ? 301u : (rights == CAP_CALL ? 302u : 300u);

@@ -17,7 +17,7 @@
 #include <system/signal.h>
 #include <system/trace.h>
 #include <runtime/filesystem.h>
-#include <runtime/registry.h>
+#include <runtime/registry_publication.h>
 #include <runtime/vfs.h>
 
 #define VFS_SERVICE_OBJECT_ID 1u

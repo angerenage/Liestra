@@ -13,7 +13,7 @@
 #include <system/signal.h>
 #include <system/thread.h>
 #include <system/time.h>
-#include <runtime/registry.h>
+#include <runtime/registry_publication.h>
 
 #define PS2_INPUT_PROTOCOL_VERSION_MAJOR 1u
 #define PS2_INPUT_PROTOCOL_VERSION_MINOR 0u

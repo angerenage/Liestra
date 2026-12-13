@@ -15,7 +15,7 @@
 #include <system/time.h>
 #include <runtime/keyboard.h>
 #include <runtime/log.h>
-#include <runtime/registry.h>
+#include <runtime/registry_publication.h>
 
 #include "layout.h"
 

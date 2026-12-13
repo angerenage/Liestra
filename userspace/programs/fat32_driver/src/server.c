@@ -18,7 +18,7 @@
 #include <system/trace.h>
 #include <runtime/device.h>
 #include <runtime/filesystem.h>
-#include <runtime/registry.h>
+#include <runtime/registry_publication.h>
 
 #include "directory.h"
 #include "write.h"

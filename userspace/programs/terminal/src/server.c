@@ -16,7 +16,7 @@
 #include <system/process.h>
 #include <system/signal.h>
 #include <system/trace.h>
-#include <runtime/registry.h>
+#include <runtime/registry_publication.h>
 #include <runtime/stream.h>
 
 #include "input.h"

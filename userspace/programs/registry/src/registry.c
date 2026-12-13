@@ -16,6 +16,8 @@ struct registry_advertisement {
 	uint64_t authority_object_id;
 	cap_id_t authority_guard;
 	cap_id_t publication;
+	struct registry_scope_key scope;
+	cap_rights_t registry_rights;
 	cap_rights_t client_rights;
 	struct registry_advertisement* next;
 };
@@ -24,6 +26,7 @@ struct registry_state_watch {
 	uint64_t id;
 	process_id_t owner;
 	struct registry_protocol_query query;
+	struct registry_view view;
 	cap_id_t context_capability;
 	cap_id_t signal_capability;
 	uint64_t liveness_object_id;
@@ -62,7 +65,7 @@ bool registry_state_initialize(channel_id_t endpoint, cap_id_t self) {
 	return true;
 }
 
-bool registry_publication_allows_direct(uint64_t object_id, cap_rights_t rights) {
+bool registry_publication_allows_global(uint64_t object_id, cap_rights_t rights) {
 	return object_id == REGISTRY_GLOBAL_PUBLICATION_OBJECT_ID &&
 	       (rights & REGISTRY_PUBLICATION_RIGHTS) == REGISTRY_PUBLICATION_RIGHTS;
 }
@@ -170,28 +173,57 @@ static int selector_compare(
 	return strcmp(left->service, right->service);
 }
 
-static bool query_matches(const struct registry_protocol_query* query, const struct registry_advertisement* ad) {
+static bool query_matches_protocol(
+		const struct registry_protocol_query* query, const struct registry_advertisement* ad) {
 	return strcmp(query->namespace_path, ad->selector.namespace_path) == 0 &&
-	       strcmp(query->protocol, ad->selector.protocol) == 0 && query->major == ad->selector.major &&
-	       ad->minor >= query->minor;
+	       strcmp(query->protocol, ad->selector.protocol) == 0 && query->major == ad->selector.major;
+}
+
+static bool query_matches(const struct registry_protocol_query* query, const struct registry_advertisement* ad) {
+	return query_matches_protocol(query, ad) && ad->minor >= query->minor;
+}
+
+static int scope_compare(const struct registry_scope_key* left, const struct registry_scope_key* right) {
+	if (left->scope != right->scope) return left->scope < right->scope ? -1 : 1;
+	if (left->view.environment != right->view.environment)
+		return left->view.environment < right->view.environment ? -1 : 1;
+	if (left->view.context != right->view.context) return left->view.context < right->view.context ? -1 : 1;
+	return 0;
+}
+
+static int advertisement_compare(const struct registry_advertisement* ad,
+		const struct registry_service_selector* selector, const struct registry_scope_key* scope) {
+	int comparison = selector_compare(&ad->selector, selector);
+	return comparison != 0 ? comparison : scope_compare(&ad->scope, scope);
+}
+
+static bool scope_visible(const struct registry_scope_key* scope, const struct registry_view* view) {
+	switch (scope->scope) {
+	case REGISTRY_SCOPE_GLOBAL:
+		return true;
+	case REGISTRY_SCOPE_ENVIRONMENT:
+		return scope->view.environment == view->environment;
+	case REGISTRY_SCOPE_CONTEXT:
+		return scope->view.environment == view->environment && scope->view.context == view->context;
+	default:
+		return false;
+	}
+}
+
+static bool advertisement_visible(const struct registry_advertisement* ad, const struct registry_view* view) {
+	if (!scope_visible(&ad->scope, view)) return false;
+	for (const struct registry_advertisement* other = advertisements; other != NULL; other = other->next) {
+		int comparison = selector_compare(&other->selector, &ad->selector);
+		if (comparison > 0) break;
+		if (comparison == 0 && other->scope.scope < ad->scope.scope && scope_visible(&other->scope, view)) return false;
+	}
+	return true;
 }
 
 static bool advertisement_same(const struct registry_advertisement* ad, uint32_t minor, cap_id_t capability,
-		cap_rights_t rights, cap_id_t publication) {
+		cap_rights_t registry_rights, cap_rights_t rights, cap_id_t publication) {
 	return ad->minor == minor && ad->capability == capability && ad->client_rights == rights &&
-	       ad->publication == publication;
-}
-
-static enum registry_status validate_advertisement_capability(
-		process_id_t registry_pid, cap_id_t capability, cap_rights_t client_rights) {
-	cap_id_t probe = CAP_ID_INVALID;
-	syscall_status_t status = cap_delegate(capability, registry_pid, client_rights, &probe);
-
-	if (status == SYSCALL_STATUS_BAD_ARGUMENT || status == SYSCALL_STATUS_DENIED)
-		return REGISTRY_STATUS_INVALID_ARGUMENT;
-	if (status != SYSCALL_STATUS_OK) return REGISTRY_STATUS_RESOURCE_FAILURE;
-	if (cap_drop(probe) != SYSCALL_STATUS_OK) return REGISTRY_STATUS_RESOURCE_FAILURE;
-	return REGISTRY_STATUS_OK;
+	       ad->registry_rights == registry_rights && ad->publication == publication;
 }
 
 static void remove_watch(struct registry_state_watch** cursor) {
@@ -210,8 +242,11 @@ static void notify_watches(const struct registry_advertisement* old_ad, const st
 	while (*cursor != NULL) {
 		struct registry_state_watch* watch = *cursor;
 		bool valid = false;
-		bool matches = (old_ad != NULL && query_matches(&watch->query, old_ad)) ||
-		               (new_ad != NULL && query_matches(&watch->query, new_ad));
+		/* An incompatible broader revision can also hide or reveal a local entry. */
+		bool matches = (old_ad != NULL && advertisement_visible(old_ad, &watch->view) &&
+							   query_matches_protocol(&watch->query, old_ad)) ||
+		               (new_ad != NULL && advertisement_visible(new_ad, &watch->view) &&
+							   query_matches_protocol(&watch->query, new_ad));
 
 		if (process_validate_capability(
 					registry_self, watch->context_capability, REGISTRY_CONTEXT_PROOF_RIGHTS, &valid) !=
@@ -256,35 +291,39 @@ static void prune_dead_advertisements(void) {
 }
 
 enum registry_status registry_state_advertise_prepare(process_id_t registry_pid, process_id_t owner,
-		cap_id_t publication, const struct registry_service_selector* selector, uint32_t minor, cap_id_t capability,
-		cap_rights_t registry_rights, cap_rights_t client_rights,
+		cap_id_t publication, const struct registry_scope_key* scope, const struct registry_service_selector* selector,
+		uint32_t minor, cap_id_t factory, cap_rights_t registry_rights, cap_rights_t client_rights,
 		struct registry_advertise_transaction** out_transaction) {
 	struct registry_advertisement** cursor;
 	struct registry_advertise_transaction* transaction;
 	struct registry_advertisement* replacement;
-	enum registry_status validation;
 	bool valid = false;
 
 	if (registry_pid == PROCESS_PID_INVALID || owner == PROCESS_PID_INVALID || publication == CAP_ID_INVALID ||
-			!registry_state_selector_valid(selector) || capability == CAP_ID_INVALID || client_rights == 0u ||
+			scope == NULL || !registry_state_selector_valid(selector) || factory == CAP_ID_INVALID ||
+			client_rights == 0u ||
 			(registry_rights & (client_rights | CAP_DELEGATE)) != (client_rights | CAP_DELEGATE) ||
 			out_transaction == NULL)
 		return REGISTRY_STATUS_INVALID_ARGUMENT;
 	*out_transaction = NULL;
 	syscall_status_t status = process_validate_delegated_capability(
-			registry_self, capability, registry_rights, owner, CAP_ID_INVALID, &valid);
+			registry_self, factory, REGISTRY_FACTORY_RIGHTS, owner, CAP_ID_INVALID, &valid);
 	if (status != SYSCALL_STATUS_OK) return REGISTRY_STATUS_RESOURCE_FAILURE;
 	if (!valid) return REGISTRY_STATUS_DENIED;
-	validation = validate_advertisement_capability(registry_pid, capability, client_rights);
-	if (validation != REGISTRY_STATUS_OK) return validation;
 	prune_dead_advertisements();
+	for (const struct registry_advertisement* ad = advertisements; ad != NULL; ad = ad->next) {
+		if (selector_compare(&ad->selector, selector) == 0 && ad->scope.scope < scope->scope &&
+				scope_visible(&ad->scope, &scope->view))
+			return REGISTRY_STATUS_CONFLICT;
+	}
 	cursor = &advertisements;
-	while (*cursor != NULL && selector_compare(&(*cursor)->selector, selector) < 0) cursor = &(*cursor)->next;
+	while (*cursor != NULL && advertisement_compare(*cursor, selector, scope) < 0) cursor = &(*cursor)->next;
 	struct registry_advertisement* current = NULL;
-	if (*cursor != NULL && selector_compare(&(*cursor)->selector, selector) == 0) {
+	if (*cursor != NULL && advertisement_compare(*cursor, selector, scope) == 0) {
 		current = *cursor;
 		if (current->owner != owner) return REGISTRY_STATUS_CONFLICT;
-		if (advertisement_same(current, minor, capability, client_rights, publication)) return REGISTRY_STATUS_OK;
+		if (advertisement_same(current, minor, factory, registry_rights, client_rights, publication))
+			return REGISTRY_STATUS_OK;
 	}
 	transaction = malloc(sizeof(*transaction));
 	if (transaction == NULL) return REGISTRY_STATUS_NO_MEMORY;
@@ -301,8 +340,10 @@ enum registry_status registry_state_advertise_prepare(process_id_t registry_pid,
 	replacement->selector = *selector;
 	replacement->minor = minor;
 	replacement->owner = owner;
-	replacement->capability = capability;
+	replacement->capability = factory;
 	replacement->publication = publication;
+	replacement->scope = *scope;
+	replacement->registry_rights = registry_rights;
 	replacement->client_rights = client_rights;
 	replacement->next = current != NULL ? current->next : *cursor;
 	*transaction = (struct registry_advertise_transaction){
@@ -344,18 +385,19 @@ void registry_state_advertise_finish(struct registry_advertise_transaction* tran
 	free(transaction);
 }
 
-enum registry_status registry_state_withdraw_prepare(process_id_t owner,
+enum registry_status registry_state_withdraw_prepare(process_id_t owner, const struct registry_scope_key* scope,
 		const struct registry_service_selector* selector, struct registry_withdraw_transaction** out_transaction) {
 	struct registry_advertisement** cursor;
 	struct registry_withdraw_transaction* transaction;
 
-	if (owner == PROCESS_PID_INVALID || !registry_state_selector_valid(selector) || out_transaction == NULL)
+	if (owner == PROCESS_PID_INVALID || scope == NULL || !registry_state_selector_valid(selector) ||
+			out_transaction == NULL)
 		return REGISTRY_STATUS_INVALID_ARGUMENT;
 	*out_transaction = NULL;
 	prune_dead_advertisements();
 	cursor = &advertisements;
-	while (*cursor != NULL && selector_compare(&(*cursor)->selector, selector) < 0) cursor = &(*cursor)->next;
-	if (*cursor == NULL || selector_compare(&(*cursor)->selector, selector) != 0) return REGISTRY_STATUS_NOT_FOUND;
+	while (*cursor != NULL && advertisement_compare(*cursor, selector, scope) < 0) cursor = &(*cursor)->next;
+	if (*cursor == NULL || advertisement_compare(*cursor, selector, scope) != 0) return REGISTRY_STATUS_NOT_FOUND;
 	if ((*cursor)->owner != owner) return REGISTRY_STATUS_DENIED;
 	transaction = malloc(sizeof(*transaction));
 	if (transaction == NULL) return REGISTRY_STATUS_NO_MEMORY;
@@ -388,51 +430,30 @@ static void fill_service_info(const struct registry_advertisement* ad, struct re
 	};
 }
 
-static struct registry_advertisement* find_advertisement(
-		const struct registry_protocol_query* query, const char* service) {
-	for (struct registry_advertisement* ad = advertisements; ad != NULL; ad = ad->next) {
-		if (query_matches(query, ad) && strcmp(service, ad->selector.service) == 0) return ad;
+enum registry_status registry_state_select(process_id_t registry_pid, const struct registry_view* view,
+		const struct registry_protocol_query* query, const char* service, struct registry_factory_job* job) {
+	if (job == NULL || view == NULL || registry_pid == PROCESS_PID_INVALID || job->target == PROCESS_PID_INVALID ||
+			!registry_state_query_valid(query) || !registry_state_name_valid(service) ||
+			(job->privileged && job->rights == 0u))
+		return REGISTRY_STATUS_INVALID_ARGUMENT;
+	prune_dead_advertisements();
+	for (const struct registry_advertisement* ad = advertisements; ad != NULL; ad = ad->next) {
+		if (!query_matches_protocol(query, ad) || strcmp(service, ad->selector.service) != 0 ||
+				!scope_visible(&ad->scope, view))
+			continue;
+		if (!query_matches(query, ad)) return REGISTRY_STATUS_NOT_FOUND;
+		cap_rights_t rights = job->privileged ? job->rights : ad->client_rights;
+		if ((ad->registry_rights & (rights | CAP_DELEGATE)) != (rights | CAP_DELEGATE)) return REGISTRY_STATUS_DENIED;
+		if (cap_delegate(ad->capability, registry_pid, CAP_CALL, &job->factory) != SYSCALL_STATUS_OK)
+			return REGISTRY_STATUS_RESOURCE_FAILURE;
+		job->rights = rights;
+		job->owner = ad->owner;
+		job->advertised_factory = ad->capability;
+		job->authority_guard = ad->authority_guard;
+		fill_service_info(ad, &job->info);
+		return REGISTRY_STATUS_OK;
 	}
-	return NULL;
-}
-
-static enum registry_status grant_advertisement(const struct registry_advertisement* ad, process_id_t target,
-		cap_rights_t rights, struct registry_service_handle* out_handle) {
-	cap_id_t delegated;
-
-	if (cap_delegate(ad->capability, target, rights, &delegated) != SYSCALL_STATUS_OK)
-		return REGISTRY_STATUS_RESOURCE_FAILURE;
-	fill_service_info(ad, &out_handle->info);
-	out_handle->owner = ad->owner;
-	out_handle->capability = delegated;
-	return REGISTRY_STATUS_OK;
-}
-
-enum registry_status registry_state_acquire(process_id_t caller, const struct registry_protocol_query* query,
-		const char* service, struct registry_service_handle* out_handle) {
-	struct registry_advertisement* ad;
-
-	if (caller == PROCESS_PID_INVALID || !registry_state_query_valid(query) || !registry_state_name_valid(service) ||
-			out_handle == NULL)
-		return REGISTRY_STATUS_INVALID_ARGUMENT;
-	prune_dead_advertisements();
-	ad = find_advertisement(query, service);
-	return ad == NULL ? REGISTRY_STATUS_NOT_FOUND : grant_advertisement(ad, caller, ad->client_rights, out_handle);
-}
-
-enum registry_status registry_state_grant(process_id_t target, const struct registry_protocol_query* query,
-		const char* service, cap_rights_t rights, cap_id_t* out_capability) {
-	struct registry_advertisement* ad;
-
-	if (target == PROCESS_PID_INVALID || !registry_state_query_valid(query) || !registry_state_name_valid(service) ||
-			rights == 0u || out_capability == NULL)
-		return REGISTRY_STATUS_INVALID_ARGUMENT;
-	prune_dead_advertisements();
-	ad = find_advertisement(query, service);
-	if (ad == NULL) return REGISTRY_STATUS_NOT_FOUND;
-	return cap_delegate(ad->capability, target, rights, out_capability) == SYSCALL_STATUS_OK
-				   ? REGISTRY_STATUS_OK
-				   : REGISTRY_STATUS_RESOURCE_FAILURE;
+	return REGISTRY_STATUS_NOT_FOUND;
 }
 
 bool registry_state_contains(const struct registry_service_selector* selector) {
@@ -444,20 +465,21 @@ bool registry_state_contains(const struct registry_service_selector* selector) {
 	return false;
 }
 
-enum registry_status registry_state_enumerate(const struct registry_protocol_query* query, uint64_t offset,
-		uint64_t size, struct registry_service_info* entries, uint64_t* out_returned, uint64_t* out_total) {
+enum registry_status registry_state_enumerate(const struct registry_view* view,
+		const struct registry_protocol_query* query, uint64_t offset, uint64_t size,
+		struct registry_service_info* entries, uint64_t* out_returned, uint64_t* out_total) {
 	uint64_t index = 0u;
 	uint64_t total = 0u;
 	uint64_t returned = 0u;
-	if (!registry_state_query_valid(query) || (size != 0u && entries == NULL) || out_returned == NULL ||
+	if (view == NULL || !registry_state_query_valid(query) || (size != 0u && entries == NULL) || out_returned == NULL ||
 			out_total == NULL)
 		return REGISTRY_STATUS_INVALID_ARGUMENT;
 	prune_dead_advertisements();
 	for (struct registry_advertisement* ad = advertisements; ad != NULL; ad = ad->next) {
-		if (query_matches(query, ad)) total++;
+		if (advertisement_visible(ad, view) && query_matches(query, ad)) total++;
 	}
 	for (struct registry_advertisement* ad = advertisements; ad != NULL; ad = ad->next) {
-		if (!query_matches(query, ad)) continue;
+		if (!advertisement_visible(ad, view) || !query_matches(query, ad)) continue;
 		if (index++ < offset) continue;
 		if (returned >= size) break;
 		fill_service_info(ad, &entries[returned++]);
@@ -502,15 +524,16 @@ static enum registry_status browse_add(struct registry_browse_entry** values, si
 	return REGISTRY_STATUS_OK;
 }
 
-enum registry_status registry_state_browse(const char* namespace_path, uint64_t offset, uint64_t size,
-		struct registry_browse_entry* entries, uint64_t* out_returned, uint64_t* out_total) {
+enum registry_status registry_state_browse(const struct registry_view* view, const char* namespace_path,
+		uint64_t offset, uint64_t size, struct registry_browse_entry* entries, uint64_t* out_returned,
+		uint64_t* out_total) {
 	struct registry_browse_entry* values = NULL;
 	size_t count = 0u;
 	size_t capacity = 0u;
 	size_t namespace_length;
 	enum registry_status status = REGISTRY_STATUS_OK;
 
-	if (!registry_state_namespace_valid(namespace_path, true) || (size != 0u && entries == NULL) ||
+	if (view == NULL || !registry_state_namespace_valid(namespace_path, true) || (size != 0u && entries == NULL) ||
 			out_returned == NULL || out_total == NULL)
 		return REGISTRY_STATUS_INVALID_ARGUMENT;
 	namespace_length = strlen(namespace_path);
@@ -519,6 +542,7 @@ enum registry_status registry_state_browse(const char* namespace_path, uint64_t 
 		const char* remainder;
 		const char* slash;
 		struct registry_browse_entry candidate = {0};
+		if (!advertisement_visible(ad, view)) continue;
 		if (namespace_length == 0u) {
 			remainder = ad->selector.namespace_path;
 		}
@@ -556,13 +580,15 @@ enum registry_status registry_state_browse(const char* namespace_path, uint64_t 
 	return status;
 }
 
-enum registry_status registry_state_watch(process_id_t owner, const struct registry_protocol_query* query,
-		cap_id_t context_capability, cap_id_t signal_capability, uint64_t* out_subscription_id, uint64_t* out_counter) {
+enum registry_status registry_state_watch(process_id_t owner, const struct registry_view* view,
+		const struct registry_protocol_query* query, cap_id_t context_capability, cap_id_t signal_capability,
+		uint64_t* out_subscription_id, uint64_t* out_counter) {
 	struct registry_state_watch* watch;
 	struct signal_send_response response;
 	bool valid = false;
-	if (registry_endpoint == CHANNEL_ID_INVALID || owner == PROCESS_PID_INVALID || !registry_state_query_valid(query) ||
-			signal_capability == CAP_ID_INVALID || out_subscription_id == NULL || out_counter == NULL)
+	if (registry_endpoint == CHANNEL_ID_INVALID || owner == PROCESS_PID_INVALID || view == NULL ||
+			!registry_state_query_valid(query) || signal_capability == CAP_ID_INVALID || out_subscription_id == NULL ||
+			out_counter == NULL)
 		return REGISTRY_STATUS_INVALID_ARGUMENT;
 	if (cap_valid(signal_capability, &valid) != SYSCALL_STATUS_OK || !valid) return REGISTRY_STATUS_INVALID_ARGUMENT;
 	watch = malloc(sizeof(*watch));
@@ -575,6 +601,7 @@ enum registry_status registry_state_watch(process_id_t owner, const struct regis
 		.id = next_watch_id++,
 		.owner = owner,
 		.query = *query,
+		.view = *view,
 		.context_capability = context_capability,
 		.signal_capability = signal_capability,
 		.counter = 1u,

@@ -19,7 +19,7 @@
 #include <system/signal.h>
 #include <system/thread.h>
 #include <system/time.h>
-#include <runtime/registry.h>
+#include <runtime/registry_publication.h>
 #include <runtime/stream.h>
 #include <runtime/terminal.h>
 

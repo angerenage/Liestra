@@ -12,6 +12,7 @@
 #include <system/time.h>
 #include <runtime/input.h>
 #include <runtime/log.h>
+#include <runtime/registry_publication.h>
 
 #define INPUT_PROTOCOL_VERSION_MAJOR 1u
 #define INPUT_PROTOCOL_VERSION_MINOR 0u

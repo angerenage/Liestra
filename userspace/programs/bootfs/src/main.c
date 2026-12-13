@@ -16,7 +16,7 @@
 #include <system/process.h>
 #include <system/signal.h>
 #include <runtime/filesystem.h>
-#include <runtime/registry.h>
+#include <runtime/registry_publication.h>
 
 #define BOOTFS_SERVICE_NAME "boot"
 #define FILESYSTEM_PROTOCOL_VERSION_MAJOR 1u

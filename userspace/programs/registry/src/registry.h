@@ -4,7 +4,33 @@
 
 #include <base/channel.h>
 
-#include <runtime/registry.h>
+#include <protocol/context_manager.h>
+#include <runtime/registry_publication.h>
+
+struct registry_view {
+	environment_id_t environment;
+	context_id_t context;
+};
+
+struct registry_scope_key {
+	enum registry_scope scope;
+	struct registry_view view;
+};
+
+/* Immutable snapshot for a factory invocation outside the catalogue loop. */
+struct registry_factory_job {
+	cap_id_t self;
+	cap_call_id_t call_id;
+	process_id_t target;
+	process_id_t owner;
+	cap_id_t context;
+	cap_id_t factory;
+	cap_id_t advertised_factory;
+	cap_id_t authority_guard;
+	cap_rights_t rights;
+	bool privileged;
+	struct registry_service_info info;
+};
 
 struct registry_advertise_transaction;
 struct registry_withdraw_transaction;
@@ -13,50 +39,57 @@ struct registry_unwatch_transaction;
 /* Bind registry state to the server channel used for watch-owner liveness objects. */
 bool registry_state_initialize(channel_id_t endpoint, cap_id_t self);
 
-/* Direct grants can only be advertised through a global publication authority. */
-bool registry_publication_allows_direct(uint64_t object_id, cap_rights_t rights);
+/* Global advertisements require the independent publication authority. */
+bool registry_publication_allows_global(uint64_t object_id, cap_rights_t rights);
 
 /* Verify a context grant delegated by the caller and issued by the trusted provider. */
-enum registry_status registry_context_validate(cap_id_t self, cap_id_t provider, process_id_t caller, cap_id_t context);
+enum registry_status registry_context_resolve(cap_id_t self, cap_id_t provider, process_id_t caller, cap_id_t context,
+		cap_rights_t rights, struct registry_view* out);
+
+/* Resolve a local scope from an exact, directly delegated Context Manager grant. */
+enum registry_status registry_scope_resolve(cap_id_t self, cap_id_t provider, process_id_t caller, cap_id_t authority,
+		enum registry_scope scope, struct registry_scope_key* out);
 
 /* Prepare an advertisement change without publishing it before reply acknowledgement. */
 enum registry_status registry_state_advertise_prepare(process_id_t registry_pid, process_id_t owner,
-		cap_id_t publication, const struct registry_service_selector* selector, uint32_t minor, cap_id_t capability,
-		cap_rights_t registry_rights, cap_rights_t client_rights,
+		cap_id_t publication, const struct registry_scope_key* scope, const struct registry_service_selector* selector,
+		uint32_t minor, cap_id_t factory, cap_rights_t registry_rights, cap_rights_t client_rights,
 		struct registry_advertise_transaction** out_transaction);
 
 /* Commit an acknowledged advertisement change or discard it after reply rejection. */
 void registry_state_advertise_finish(struct registry_advertise_transaction* transaction, bool commit);
 
 /* Prepare withdrawal without removing the advertisement before reply acknowledgement. */
-enum registry_status registry_state_withdraw_prepare(process_id_t owner,
+enum registry_status registry_state_withdraw_prepare(process_id_t owner, const struct registry_scope_key* scope,
 		const struct registry_service_selector* selector, struct registry_withdraw_transaction** out_transaction);
 
 /* Commit an acknowledged withdrawal or leave the advertisement unchanged. */
 void registry_state_withdraw_finish(struct registry_withdraw_transaction* transaction, bool commit);
 
-/* Acquire and delegate one named compatible service to the caller. */
-enum registry_status registry_state_acquire(process_id_t caller, const struct registry_protocol_query* query,
-		const char* service, struct registry_service_handle* out_handle);
+/* Resolve a compatible factory and take a private grant for an in-flight call. */
+enum registry_status registry_state_select(process_id_t registry_pid, const struct registry_view* view,
+		const struct registry_protocol_query* query, const char* service, struct registry_factory_job* job);
 
-/* Grant an advertised capability directly to a launched process with selected rights. */
-enum registry_status registry_state_grant(process_id_t target, const struct registry_protocol_query* query,
-		const char* service, cap_rights_t rights, cap_id_t* out_capability);
+/* Start a bounded independent factory invocation; owns the job grants on success. */
+enum registry_status registry_factory_start(const struct registry_factory_job* job);
 
 /* Report whether one exact service is currently advertised. */
 bool registry_state_contains(const struct registry_service_selector* selector);
 
 /* Fetch an offset/size page of compatible service metadata and the current total. */
-enum registry_status registry_state_enumerate(const struct registry_protocol_query* query, uint64_t offset,
-		uint64_t size, struct registry_service_info* entries, uint64_t* out_returned, uint64_t* out_total);
+enum registry_status registry_state_enumerate(const struct registry_view* view,
+		const struct registry_protocol_query* query, uint64_t offset, uint64_t size,
+		struct registry_service_info* entries, uint64_t* out_returned, uint64_t* out_total);
 
 /* Fetch an offset/size page of immediate children below a namespace. */
-enum registry_status registry_state_browse(const char* namespace_path, uint64_t offset, uint64_t size,
-		struct registry_browse_entry* entries, uint64_t* out_returned, uint64_t* out_total);
+enum registry_status registry_state_browse(const struct registry_view* view, const char* namespace_path,
+		uint64_t offset, uint64_t size, struct registry_browse_entry* entries, uint64_t* out_returned,
+		uint64_t* out_total);
 
 /* Register a protocol watch and send its initial counter value. */
-enum registry_status registry_state_watch(process_id_t owner, const struct registry_protocol_query* query,
-		cap_id_t context_capability, cap_id_t signal_capability, uint64_t* out_subscription_id, uint64_t* out_counter);
+enum registry_status registry_state_watch(process_id_t owner, const struct registry_view* view,
+		const struct registry_protocol_query* query, cap_id_t context_capability, cap_id_t signal_capability,
+		uint64_t* out_subscription_id, uint64_t* out_counter);
 
 /* Prepare watch removal without changing state before reply acknowledgement. */
 enum registry_status registry_state_unwatch_prepare(
