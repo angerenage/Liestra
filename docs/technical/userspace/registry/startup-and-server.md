@@ -32,7 +32,7 @@ The provider is single threaded. Its loop drains all pending `channel_recv()` re
 
 Each received `struct cap_request` must target the registry object, include `CAP_CALL`, and contain at least a `registry_request_header`. `dispatch_request()` then requires the exact request structure size and enough response capacity for the selected operation. Unknown operations and malformed framing receive `SYSCALL_STATUS_BAD_ARGUMENT` without a registry protocol response.
 
-`CAP_CALL` is the only registry-capability right checked for ordinary operations. Advertisement ownership, withdrawal, and watch removal use the authenticated caller PID. `REGISTRY_OP_GRANT` adds an explicit caller-PID check against init.
+`CAP_CALL` is the only registry-capability right checked for ordinary operations. Advertisement ownership, withdrawal, and watch removal use the authenticated caller PID. `REGISTRY_OP_GRANT` and `REGISTRY_OP_SET_CONTEXT_PROVIDER` add an explicit caller-PID check against init. Discovery also validates a delegated context grant as described in [contextual discovery](contextual-discovery.md).
 
 Well-framed operations return transport status `SYSCALL_STATUS_OK` and place an `enum registry_status` in the response. `call_fixed()` in `userspace/runtime/registry.c` requires the response byte count to equal the fixed response size. Enumeration and browsing validate their variable response sizes separately.
 

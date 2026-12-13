@@ -15,6 +15,8 @@
 static channel_id_t registry_endpoint = CHANNEL_ID_INVALID;
 static process_id_t registry_pid = PROCESS_PID_INVALID;
 static process_id_t init_pid = PROCESS_PID_INVALID;
+static cap_id_t registry_self_cap = CAP_ID_INVALID;
+static cap_id_t context_provider_cap = CAP_ID_INVALID;
 
 static bool reply_request(
 		cap_call_id_t call_id, const void* response, size_t response_size, syscall_status_t response_status) {
@@ -22,6 +24,10 @@ static bool reply_request(
 	if (status == SYSCALL_STATUS_OK) return true;
 	printf("registry: channel reply failed: %u\n", (unsigned)status);
 	return false;
+}
+
+static enum registry_status validate_context(const struct cap_request* request, cap_id_t context) {
+	return registry_context_validate(registry_self_cap, context_provider_cap, request->caller, context);
 }
 
 static bool dispatch_request(const struct cap_request* request, const void* data) {
@@ -37,6 +43,26 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 				request->response_capacity < sizeof(response))
 			return reply_request(request->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 		return reply_request(request->call_id, &response, sizeof(response), SYSCALL_STATUS_OK);
+	}
+	case REGISTRY_OP_SET_CONTEXT_PROVIDER: {
+		const struct registry_set_context_provider_request* set = data;
+		struct registry_response response = {.status = REGISTRY_STATUS_DENIED};
+		bool valid = false;
+		if (request->request_size != sizeof(*set) || request->response_capacity < sizeof(response))
+			return reply_request(request->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
+		if (request->caller == init_pid && set->capability != CAP_ID_INVALID) {
+			syscall_status_t status = process_validate_delegated_capability(
+					registry_self_cap, set->capability, CAP_CALL, request->caller, CAP_ID_INVALID, &valid);
+			if (status != SYSCALL_STATUS_OK) response.status = REGISTRY_STATUS_RESOURCE_FAILURE;
+			else if (valid) response.status = REGISTRY_STATUS_OK;
+		}
+		bool replied = reply_request(request->call_id, &response, sizeof(response), SYSCALL_STATUS_OK);
+		if (replied && response.status == REGISTRY_STATUS_OK) {
+			cap_id_t previous = context_provider_cap;
+			context_provider_cap = set->capability;
+			if (previous != CAP_ID_INVALID && previous != context_provider_cap) (void)cap_drop(previous);
+		}
+		return replied;
 	}
 	case REGISTRY_OP_ADVERTISE: {
 		const struct registry_advertise_request* advertise = data;
@@ -74,7 +100,10 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 		bool replied;
 		if (request->request_size != sizeof(*acquire) || request->response_capacity < sizeof(response))
 			return reply_request(request->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
-		response.status = registry_state_acquire(request->caller, &acquire->query, acquire->service, &response.handle);
+		response.status = validate_context(request, acquire->context_cap);
+		if (response.status == REGISTRY_STATUS_OK)
+			response.status =
+					registry_state_acquire(request->caller, &acquire->query, acquire->service, &response.handle);
 		replied = reply_request(request->call_id, &response, sizeof(response), SYSCALL_STATUS_OK);
 		if (!replied && response.status == REGISTRY_STATUS_OK && response.handle.capability != CAP_ID_INVALID)
 			(void)cap_revoke(response.handle.capability, 0u);
@@ -87,7 +116,8 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 		if (request->request_size != sizeof(*grant) || request->response_capacity < sizeof(response))
 			return reply_request(request->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 		if (request->caller != init_pid) response.status = REGISTRY_STATUS_DENIED;
-		else
+		else response.status = validate_context(request, grant->context_cap);
+		if (response.status == REGISTRY_STATUS_OK)
 			response.status = registry_state_grant(
 					grant->target, &grant->query, grant->service, grant->rights, &response.capability);
 		replied = reply_request(request->call_id, &response, sizeof(response), SYSCALL_STATUS_OK);
@@ -114,12 +144,14 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 		}
 		response->returned = 0u;
 		response->total = 0u;
-		response->status = registry_state_enumerate(&enumerate->query,
-				enumerate->offset,
-				enumerate->size,
-				response->entries,
-				&response->returned,
-				&response->total);
+		response->status = validate_context(request, enumerate->context_cap);
+		if (response->status == REGISTRY_STATUS_OK)
+			response->status = registry_state_enumerate(&enumerate->query,
+					enumerate->offset,
+					enumerate->size,
+					response->entries,
+					&response->returned,
+					&response->total);
 		response_size = sizeof(*response) + (size_t)response->returned * sizeof(struct registry_service_info);
 		bool replied = reply_request(request->call_id, response, response_size, SYSCALL_STATUS_OK);
 		free(response);
@@ -143,12 +175,14 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 		}
 		response->returned = 0u;
 		response->total = 0u;
-		response->status = registry_state_browse(browse->namespace_path,
-				browse->offset,
-				browse->size,
-				response->entries,
-				&response->returned,
-				&response->total);
+		response->status = validate_context(request, browse->context_cap);
+		if (response->status == REGISTRY_STATUS_OK)
+			response->status = registry_state_browse(browse->namespace_path,
+					browse->offset,
+					browse->size,
+					response->entries,
+					&response->returned,
+					&response->total);
 		response_size = sizeof(*response) + (size_t)response->returned * sizeof(struct registry_browse_entry);
 		bool replied = reply_request(request->call_id, response, response_size, SYSCALL_STATUS_OK);
 		free(response);
@@ -160,8 +194,21 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 		bool replied;
 		if (request->request_size != sizeof(*watch) || request->response_capacity < sizeof(response))
 			return reply_request(request->call_id, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
-		response.status = registry_state_watch(
-				request->caller, &watch->query, watch->signal_capability, &response.subscription_id, &response.counter);
+		response.status = validate_context(request, watch->context_cap);
+		if (response.status == REGISTRY_STATUS_OK) {
+			bool valid = false;
+			syscall_status_t status = process_validate_delegated_capability(
+					registry_self_cap, watch->signal_capability, CAP_SIGNAL, request->caller, CAP_ID_INVALID, &valid);
+			if (status != SYSCALL_STATUS_OK) response.status = REGISTRY_STATUS_RESOURCE_FAILURE;
+			else if (!valid) response.status = REGISTRY_STATUS_DENIED;
+		}
+		if (response.status == REGISTRY_STATUS_OK)
+			response.status = registry_state_watch(request->caller,
+					&watch->query,
+					watch->context_cap,
+					watch->signal_capability,
+					&response.subscription_id,
+					&response.counter);
 		replied = reply_request(request->call_id, &response, sizeof(response), SYSCALL_STATUS_OK);
 		if (!replied && response.status == REGISTRY_STATUS_OK)
 			registry_state_discard_watch(request->caller, response.subscription_id);
@@ -195,6 +242,7 @@ int registry_server_run(process_id_t expected_init_pid, cap_id_t ready_cap) {
 		struct registry_browse_request browse;
 		struct registry_watch_request watch;
 		struct registry_unwatch_request unwatch;
+		struct registry_set_context_provider_request set_context_provider;
 	} buffer;
 	struct signal_send_response ready_response;
 	struct cap_request request;
@@ -205,15 +253,15 @@ int registry_server_run(process_id_t expected_init_pid, cap_id_t ready_cap) {
 	syscall_status_t status;
 
 	status = process_self_info(&self);
-	if (status != SYSCALL_STATUS_OK || self.pid == PROCESS_PID_INVALID) return 1;
-	if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
+	if (status != SYSCALL_STATUS_OK || self.pid == PROCESS_PID_INVALID || self.self_cap == CAP_ID_INVALID) return 1;
+	registry_self_cap = self.self_cap;
 	if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
 	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
 	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
 	registry_pid = self.pid;
 	init_pid = expected_init_pid;
 	status = channel_create(&registry_endpoint, &activity);
-	if (status == SYSCALL_STATUS_OK && !registry_state_initialize(registry_endpoint)) return 1;
+	if (status == SYSCALL_STATUS_OK && !registry_state_initialize(registry_endpoint, registry_self_cap)) return 1;
 	if (status == SYSCALL_STATUS_OK)
 		status = cap_publish(registry_endpoint,
 				REGISTRY_SERVICE_OBJECT_ID,

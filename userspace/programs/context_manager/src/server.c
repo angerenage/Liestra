@@ -409,7 +409,9 @@ void context_manager_handle_event(struct context_manager* manager, const struct 
 
 void context_manager_destroy(struct context_manager* manager) {
 	if (manager == NULL) return;
-	if (manager->advertised) (void)registry_withdraw(&manager_selector);
+	/* The registry can be waiting for a context info call. Do not call
+	 * back into it here, unpublication and endpoint teardown invalidate the
+	 * service grant and the registry retires the advertisement. */
 	while (manager->environments != NULL) {
 		struct environment_record* env = manager->environments;
 		for (struct context_record* ctx = env->contexts; ctx != NULL; ctx = ctx->next)

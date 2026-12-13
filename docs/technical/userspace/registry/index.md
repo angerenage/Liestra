@@ -9,6 +9,7 @@ The public registry protocol and runtime API are declared together in `userspace
 - [Startup and server loop](startup-and-server.md) covers init bootstrap, registry publication, request dispatch, and synchronous replies.
 - [Names, versions, and enumeration](names-versions-and-enumeration.md) defines service identity, compatibility matching, validation, ordering, and namespace browsing.
 - [Advertisement and discovery](advertisement-and-discovery.md) follows capability delegation, replacement, acquisition, privileged grants, withdrawal, and client-handle lifetime.
+- [Contextual discovery](contextual-discovery.md) defines the context grant and provider validation required before discovery.
 - [Watches and availability changes](watches.md) covers Signal delegation, counters, notification matching, coalescing, and removal.
 - [Concurrency, cleanup, and failure handling](concurrency-and-cleanup.md) records serialization, process-exit behavior, rollback boundaries, capacity limits, and test coverage.
 

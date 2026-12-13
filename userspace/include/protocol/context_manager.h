@@ -47,15 +47,20 @@ typedef uint64_t context_id_t;
 #define CONTEXT_FULL_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_READ | CAP_EXEC | CAP_DERIVE | CAP_DELEGATE | CAP_REVOKE))
 #define CONTEXT_DEFAULT_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_READ | CAP_EXEC | CAP_DERIVE | CAP_DELEGATE))
 
-/* The manager, environment, and context are distinct routing objects. */
 enum context_manager_op {
 	CONTEXT_MANAGER_OP_CREATE_ENVIRONMENT = 0u,
-	ENVIRONMENT_OP_INFO,
-	ENVIRONMENT_OP_CREATE_CONTEXT,
-	ENVIRONMENT_OP_LIST_CONTEXTS,
-	ENVIRONMENT_OP_ACQUIRE_CONTEXT,
-	ENVIRONMENT_OP_ACQUIRE_DOMAIN,
-	CONTEXT_OP_INFO,
+};
+
+enum environment_op {
+	ENVIRONMENT_OP_INFO = 1u,
+	ENVIRONMENT_OP_CREATE_CONTEXT = 2u,
+	ENVIRONMENT_OP_LIST_CONTEXTS = 3u,
+	ENVIRONMENT_OP_ACQUIRE_CONTEXT = 4u,
+	ENVIRONMENT_OP_ACQUIRE_DOMAIN = 5u,
+};
+
+enum context_op {
+	CONTEXT_OP_INFO = 6u,
 };
 
 struct context_manager_request_header {

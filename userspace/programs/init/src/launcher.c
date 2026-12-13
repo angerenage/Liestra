@@ -103,7 +103,7 @@ static syscall_status_t delegate_output_stream(
 		status = SYSCALL_STATUS_FAILED;
 		goto cleanup;
 	}
-	if (registry_get_capability() == CAP_ID_INVALID) {
+	if (registry_get_capability() == CAP_ID_INVALID || context_get_capability() == CAP_ID_INVALID) {
 		status = cap_delegate(init->serial_stream_cap, target, rights, out_capability);
 		goto cleanup;
 	}
@@ -461,6 +461,8 @@ bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_pro
 	if (status != SYSCALL_STATUS_OK || message.sender != manager_pid || message.payload.args[0] == CAP_ID_INVALID ||
 			message.payload.args[1] == CAP_ID_INVALID)
 		goto failed;
+	struct registry_call_result provider = registry_set_context_provider(message.payload.args[0]);
+	if (provider.status != REGISTRY_STATUS_OK || provider.transport_status != SYSCALL_STATUS_OK) goto failed;
 	status = environment_create_context(message.payload.args[1], "initial", CONTEXT_DEFAULT_RIGHTS, &context_cap);
 	if (status != SYSCALL_STATUS_OK) goto failed;
 	if (context_set_capability(context_cap) != SYSCALL_STATUS_OK) {

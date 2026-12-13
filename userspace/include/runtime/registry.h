@@ -14,6 +14,8 @@ syscall_status_t registry_set_capability(cap_id_t registry_cap);
 cap_id_t registry_get_capability(void);
 
 #define REGISTRY_SERVICE_OBJECT_ID 1u
+/* Rights on a context grant delegated to the registry for discovery. */
+#define REGISTRY_CONTEXT_PROOF_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_READ))
 
 enum {
 	REGISTRY_NAMESPACE_PATH_MAX = 255u,
@@ -30,6 +32,7 @@ enum registry_op {
 	REGISTRY_OP_BROWSE,
 	REGISTRY_OP_WATCH,
 	REGISTRY_OP_UNWATCH,
+	REGISTRY_OP_SET_CONTEXT_PROVIDER,
 };
 
 enum registry_status {
@@ -119,6 +122,7 @@ struct registry_withdraw_request {
 
 struct registry_acquire_request {
 	struct registry_request_header header;
+	cap_id_t context_cap;
 	struct registry_protocol_query query;
 	char service[REGISTRY_NAME_MAX + 1u];
 };
@@ -130,6 +134,7 @@ struct registry_acquire_response {
 
 struct registry_grant_request {
 	struct registry_request_header header;
+	cap_id_t context_cap;
 	struct registry_protocol_query query;
 	process_id_t target;
 	cap_rights_t rights;
@@ -143,6 +148,7 @@ struct registry_grant_response {
 
 struct registry_enumerate_request {
 	struct registry_request_header header;
+	cap_id_t context_cap;
 	struct registry_protocol_query query;
 	uint64_t offset;
 	uint64_t size;
@@ -157,6 +163,7 @@ struct registry_enumerate_response {
 
 struct registry_browse_request {
 	struct registry_request_header header;
+	cap_id_t context_cap;
 	char namespace_path[REGISTRY_NAMESPACE_PATH_MAX + 1u];
 	uint64_t offset;
 	uint64_t size;
@@ -171,6 +178,7 @@ struct registry_browse_response {
 
 struct registry_watch_request {
 	struct registry_request_header header;
+	cap_id_t context_cap;
 	struct registry_protocol_query query;
 	cap_id_t signal_capability;
 };
@@ -184,6 +192,12 @@ struct registry_watch_response {
 struct registry_unwatch_request {
 	struct registry_request_header header;
 	uint64_t subscription_id;
+};
+
+/* Init supplies a directly delegated reference on the genuine Context Manager provider. */
+struct registry_set_context_provider_request {
+	struct registry_request_header header;
+	cap_id_t capability;
 };
 
 /* Advertise one exact service revision and automatically grant the registry the service capability. */
@@ -201,21 +215,46 @@ struct registry_call_result registry_withdraw(const struct registry_service_sele
 struct registry_call_result registry_acquire(
 		const struct registry_protocol_query* query, const char* service, struct registry_service_handle* out_handle);
 
+/* Acquire using a caller-selected context instead of the current runtime context. */
+struct registry_call_result registry_acquire_in_context(cap_id_t context, const struct registry_protocol_query* query,
+		const char* service, struct registry_service_handle* out_handle);
+
 /* Grant one named service directly to a process. This operation is restricted to init. */
 struct registry_call_result registry_grant(process_id_t target, const struct registry_protocol_query* query,
 		const char* service, cap_rights_t rights, cap_id_t* out_capability);
+
+/* Grant using a caller-selected context. This operation is restricted to init. */
+struct registry_call_result registry_grant_in_context(cap_id_t context, process_id_t target,
+		const struct registry_protocol_query* query, const char* service, cap_rights_t rights,
+		cap_id_t* out_capability);
 
 /* Fetch one offset/size page of compatible service metadata. */
 struct registry_call_result registry_enumerate(const struct registry_protocol_query* query, uint64_t offset,
 		uint64_t size, struct registry_service_info* entries, uint64_t* out_returned, uint64_t* out_total);
 
+/* Enumerate using a caller-selected context. */
+struct registry_call_result registry_enumerate_in_context(cap_id_t context, const struct registry_protocol_query* query,
+		uint64_t offset, uint64_t size, struct registry_service_info* entries, uint64_t* out_returned,
+		uint64_t* out_total);
+
 /* Fetch one offset/size page of immediate children below a namespace. */
 struct registry_call_result registry_browse(const char* namespace_path, uint64_t offset, uint64_t size,
 		struct registry_browse_entry* entries, uint64_t* out_returned, uint64_t* out_total);
+
+/* Browse using a caller-selected context. */
+struct registry_call_result registry_browse_in_context(cap_id_t context, const char* namespace_path, uint64_t offset,
+		uint64_t size, struct registry_browse_entry* entries, uint64_t* out_returned, uint64_t* out_total);
 
 /* Watch a protocol query and automatically grant the registry permission to signal changes. */
 struct registry_call_result registry_watch(const struct registry_protocol_query* query, cap_id_t signal_capability,
 		uint64_t* out_subscription_id, uint64_t* out_counter);
 
+/* Watch using a caller-selected context. The registry retains the delegated context grant. */
+struct registry_call_result registry_watch_in_context(cap_id_t context, const struct registry_protocol_query* query,
+		cap_id_t signal_capability, uint64_t* out_subscription_id, uint64_t* out_counter);
+
 /* Remove one registry watch owned by the calling process. */
 struct registry_call_result registry_unwatch(uint64_t subscription_id);
+
+/* Install the trusted Context Manager provider reference. Restricted to init. */
+struct registry_call_result registry_set_context_provider(cap_id_t manager);

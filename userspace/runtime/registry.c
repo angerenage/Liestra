@@ -5,6 +5,7 @@
 #include <base/cap.h>
 
 #include <system/capability.h>
+#include <runtime/context.h>
 #include <runtime/registry.h>
 
 static cap_id_t registry_cap = CAP_ID_INVALID;
@@ -94,16 +95,6 @@ bool registry_test_replacing_capability(void) {
 }
 #endif
 
-static syscall_status_t registry_call(cap_id_t capability, const void* request, size_t request_size, void* response,
-		size_t response_size, size_t* out_actual_size) {
-	syscall_status_t status;
-
-	if (capability == CAP_ID_INVALID) return SYSCALL_STATUS_UNAVAILABLE;
-	status = cap_call(capability, request, request_size, response, response_size, out_actual_size);
-	registry_use_end();
-	return status;
-}
-
 static struct registry_call_result local_error(enum registry_status status, syscall_status_t transport) {
 	return (struct registry_call_result){.status = status, .transport_status = transport};
 }
@@ -175,6 +166,62 @@ static struct registry_call_result registry_get_pid(process_id_t* out_pid, cap_i
 	return local_error(REGISTRY_STATUS_OK, SYSCALL_STATUS_OK);
 }
 
+static struct registry_call_result delegate_registry_grant(
+		cap_id_t source, process_id_t registry_pid, cap_rights_t rights, cap_id_t* out) {
+	bool valid = false;
+	*out = CAP_ID_INVALID;
+	if (source == CAP_ID_INVALID) return local_error(REGISTRY_STATUS_DENIED, SYSCALL_STATUS_OK);
+	syscall_status_t status = cap_valid(source, &valid);
+	if (status != SYSCALL_STATUS_OK) return local_error(REGISTRY_STATUS_RESOURCE_FAILURE, status);
+	if (!valid) return local_error(REGISTRY_STATUS_DENIED, SYSCALL_STATUS_OK);
+	status = cap_delegate(source, registry_pid, rights, out);
+	if (status != SYSCALL_STATUS_OK) return local_error(REGISTRY_STATUS_RESOURCE_FAILURE, status);
+	return local_error(REGISTRY_STATUS_OK, SYSCALL_STATUS_OK);
+}
+
+static struct registry_call_result context_call(cap_id_t context, cap_id_t* proof, const void* request,
+		size_t request_size, void* response, size_t response_capacity, size_t* actual_size) {
+	process_id_t registry_pid;
+	cap_id_t capability;
+	struct registry_call_result result = registry_get_pid(&registry_pid, &capability);
+	if (result.status != REGISTRY_STATUS_OK) return result;
+	result = delegate_registry_grant(context, registry_pid, REGISTRY_CONTEXT_PROOF_RIGHTS, proof);
+	if (result.status == REGISTRY_STATUS_OK) {
+		syscall_status_t status = cap_call(capability, request, request_size, response, response_capacity, actual_size);
+		if (status != SYSCALL_STATUS_OK) result = local_error(REGISTRY_STATUS_TRANSPORT_ERROR, status);
+		(void)cap_revoke(*proof, 0u);
+	}
+	registry_use_end();
+	return result;
+}
+
+static struct registry_call_result context_call_fixed(cap_id_t context, cap_id_t* proof, const void* request,
+		size_t request_size, void* response, size_t response_size) {
+	size_t actual_size = 0u;
+	struct registry_call_result result =
+			context_call(context, proof, request, request_size, response, response_size, &actual_size);
+	if (result.status == REGISTRY_STATUS_OK && actual_size != response_size)
+		return local_error(REGISTRY_STATUS_TRANSPORT_ERROR, SYSCALL_STATUS_FAILED);
+	return result;
+}
+
+struct registry_call_result registry_set_context_provider(cap_id_t manager) {
+	struct registry_set_context_provider_request request = {.header = {.op = REGISTRY_OP_SET_CONTEXT_PROVIDER}};
+	struct registry_response response;
+	process_id_t registry_pid;
+	cap_id_t capability;
+	struct registry_call_result result = registry_get_pid(&registry_pid, &capability);
+	if (result.status != REGISTRY_STATUS_OK) return result;
+	result = delegate_registry_grant(manager, registry_pid, CAP_CALL, &request.capability);
+	if (result.status == REGISTRY_STATUS_OK) {
+		result = call_fixed_cap(capability, &request, sizeof(request), &response, sizeof(response));
+		if (result.status == REGISTRY_STATUS_OK) result.status = response.status;
+		if (result.status != REGISTRY_STATUS_OK) (void)cap_revoke(request.capability, 0u);
+	}
+	registry_use_end();
+	return result;
+}
+
 struct registry_call_result registry_advertise_with_rights(const struct registry_service_selector* selector,
 		uint32_t minor, cap_id_t service_capability, cap_rights_t registry_rights, cap_rights_t client_rights) {
 	struct registry_advertise_request request = {.header = {.op = REGISTRY_OP_ADVERTISE}};
@@ -226,6 +273,11 @@ struct registry_call_result registry_withdraw(const struct registry_service_sele
 
 struct registry_call_result registry_acquire(
 		const struct registry_protocol_query* query, const char* service, struct registry_service_handle* out_handle) {
+	return registry_acquire_in_context(context_get_capability(), query, service, out_handle);
+}
+
+struct registry_call_result registry_acquire_in_context(cap_id_t context, const struct registry_protocol_query* query,
+		const char* service, struct registry_service_handle* out_handle) {
 	struct registry_acquire_request request = {.header = {.op = REGISTRY_OP_ACQUIRE}};
 	struct registry_acquire_response response;
 	struct registry_call_result result;
@@ -235,7 +287,7 @@ struct registry_call_result registry_acquire(
 	if (strlcpy(request.service, service, sizeof(request.service)) >= sizeof(request.service))
 		return local_error(REGISTRY_STATUS_INVALID_ARGUMENT, SYSCALL_STATUS_BAD_ARGUMENT);
 	request.query = *query;
-	result = call_fixed(&request, sizeof(request), &response, sizeof(response));
+	result = context_call_fixed(context, &request.context_cap, &request, sizeof(request), &response, sizeof(response));
 	if (result.status != REGISTRY_STATUS_OK) return result;
 	result.status = response.status;
 	if (response.status == REGISTRY_STATUS_OK) *out_handle = response.handle;
@@ -244,6 +296,12 @@ struct registry_call_result registry_acquire(
 
 struct registry_call_result registry_grant(process_id_t target, const struct registry_protocol_query* query,
 		const char* service, cap_rights_t rights, cap_id_t* out_capability) {
+	return registry_grant_in_context(context_get_capability(), target, query, service, rights, out_capability);
+}
+
+struct registry_call_result registry_grant_in_context(cap_id_t context, process_id_t target,
+		const struct registry_protocol_query* query, const char* service, cap_rights_t rights,
+		cap_id_t* out_capability) {
 	struct registry_grant_request request = {.header = {.op = REGISTRY_OP_GRANT}};
 	struct registry_grant_response response;
 	struct registry_call_result result;
@@ -256,7 +314,7 @@ struct registry_call_result registry_grant(process_id_t target, const struct reg
 	request.query = *query;
 	request.target = target;
 	request.rights = rights;
-	result = call_fixed(&request, sizeof(request), &response, sizeof(response));
+	result = context_call_fixed(context, &request.context_cap, &request, sizeof(request), &response, sizeof(response));
 	if (result.status != REGISTRY_STATUS_OK) return result;
 	result.status = response.status;
 	if (response.status == REGISTRY_STATUS_OK) *out_capability = response.capability;
@@ -265,12 +323,18 @@ struct registry_call_result registry_grant(process_id_t target, const struct reg
 
 struct registry_call_result registry_enumerate(const struct registry_protocol_query* query, uint64_t offset,
 		uint64_t size, struct registry_service_info* entries, uint64_t* out_returned, uint64_t* out_total) {
+	return registry_enumerate_in_context(
+			context_get_capability(), query, offset, size, entries, out_returned, out_total);
+}
+
+struct registry_call_result registry_enumerate_in_context(cap_id_t context, const struct registry_protocol_query* query,
+		uint64_t offset, uint64_t size, struct registry_service_info* entries, uint64_t* out_returned,
+		uint64_t* out_total) {
 	struct registry_enumerate_request request = {.header = {.op = REGISTRY_OP_ENUMERATE}};
 	struct registry_enumerate_response* response;
 	struct registry_call_result result;
 	size_t capacity;
 	size_t actual_size = 0u;
-	syscall_status_t status;
 
 	if (query == NULL || out_returned == NULL || out_total == NULL || (size != 0u && entries == NULL) ||
 			size > (CAP_MAX_RESPONSE_SIZE - sizeof(*response)) / sizeof(*entries))
@@ -281,13 +345,15 @@ struct registry_call_result registry_enumerate(const struct registry_protocol_qu
 	request.query = *query;
 	request.offset = offset;
 	request.size = size;
-	cap_id_t capability = registry_use_begin();
-	status = registry_call(capability, &request, sizeof(request), response, capacity, &actual_size);
-	if (status != SYSCALL_STATUS_OK || actual_size < sizeof(*response) || response->returned > size ||
+	result = context_call(context, &request.context_cap, &request, sizeof(request), response, capacity, &actual_size);
+	if (result.status != REGISTRY_STATUS_OK) {
+		free(response);
+		return result;
+	}
+	if (actual_size < sizeof(*response) || response->returned > size ||
 			actual_size != sizeof(*response) + response->returned * sizeof(*entries)) {
 		free(response);
-		return local_error(
-				REGISTRY_STATUS_TRANSPORT_ERROR, status == SYSCALL_STATUS_OK ? SYSCALL_STATUS_FAILED : status);
+		return local_error(REGISTRY_STATUS_TRANSPORT_ERROR, SYSCALL_STATUS_FAILED);
 	}
 	result = local_error(response->status, SYSCALL_STATUS_OK);
 	if (response->status == REGISTRY_STATUS_OK) {
@@ -301,12 +367,17 @@ struct registry_call_result registry_enumerate(const struct registry_protocol_qu
 
 struct registry_call_result registry_browse(const char* namespace_path, uint64_t offset, uint64_t size,
 		struct registry_browse_entry* entries, uint64_t* out_returned, uint64_t* out_total) {
+	return registry_browse_in_context(
+			context_get_capability(), namespace_path, offset, size, entries, out_returned, out_total);
+}
+
+struct registry_call_result registry_browse_in_context(cap_id_t context, const char* namespace_path, uint64_t offset,
+		uint64_t size, struct registry_browse_entry* entries, uint64_t* out_returned, uint64_t* out_total) {
 	struct registry_browse_request request = {.header = {.op = REGISTRY_OP_BROWSE}};
 	struct registry_browse_response* response;
 	struct registry_call_result result;
 	size_t capacity;
 	size_t actual_size = 0u;
-	syscall_status_t status;
 
 	if (namespace_path == NULL || out_returned == NULL || out_total == NULL || (size != 0u && entries == NULL) ||
 			size > (CAP_MAX_RESPONSE_SIZE - sizeof(*response)) / sizeof(*entries) ||
@@ -318,13 +389,15 @@ struct registry_call_result registry_browse(const char* namespace_path, uint64_t
 	if (response == NULL) return local_error(REGISTRY_STATUS_NO_MEMORY, SYSCALL_STATUS_FAILED);
 	request.offset = offset;
 	request.size = size;
-	cap_id_t capability = registry_use_begin();
-	status = registry_call(capability, &request, sizeof(request), response, capacity, &actual_size);
-	if (status != SYSCALL_STATUS_OK || actual_size < sizeof(*response) || response->returned > size ||
+	result = context_call(context, &request.context_cap, &request, sizeof(request), response, capacity, &actual_size);
+	if (result.status != REGISTRY_STATUS_OK) {
+		free(response);
+		return result;
+	}
+	if (actual_size < sizeof(*response) || response->returned > size ||
 			actual_size != sizeof(*response) + response->returned * sizeof(*entries)) {
 		free(response);
-		return local_error(
-				REGISTRY_STATUS_TRANSPORT_ERROR, status == SYSCALL_STATUS_OK ? SYSCALL_STATUS_FAILED : status);
+		return local_error(REGISTRY_STATUS_TRANSPORT_ERROR, SYSCALL_STATUS_FAILED);
 	}
 	result = local_error(response->status, SYSCALL_STATUS_OK);
 	if (response->status == REGISTRY_STATUS_OK) {
@@ -338,6 +411,12 @@ struct registry_call_result registry_browse(const char* namespace_path, uint64_t
 
 struct registry_call_result registry_watch(const struct registry_protocol_query* query, cap_id_t signal_capability,
 		uint64_t* out_subscription_id, uint64_t* out_counter) {
+	return registry_watch_in_context(
+			context_get_capability(), query, signal_capability, out_subscription_id, out_counter);
+}
+
+struct registry_call_result registry_watch_in_context(cap_id_t context, const struct registry_protocol_query* query,
+		cap_id_t signal_capability, uint64_t* out_subscription_id, uint64_t* out_counter) {
 	struct registry_watch_request request = {.header = {.op = REGISTRY_OP_WATCH}};
 	struct registry_watch_response response;
 	struct registry_call_result result;
@@ -350,20 +429,27 @@ struct registry_call_result registry_watch(const struct registry_protocol_query*
 		return local_error(REGISTRY_STATUS_INVALID_ARGUMENT, SYSCALL_STATUS_BAD_ARGUMENT);
 	result = registry_get_pid(&registry_pid, &held_registry_cap);
 	if (result.status != REGISTRY_STATUS_OK) return result;
+	result = delegate_registry_grant(context, registry_pid, REGISTRY_CONTEXT_PROOF_RIGHTS, &request.context_cap);
+	if (result.status != REGISTRY_STATUS_OK) {
+		registry_use_end();
+		return result;
+	}
 	status = cap_delegate(signal_capability, registry_pid, CAP_SIGNAL, &delegated);
 	if (status != SYSCALL_STATUS_OK) {
+		(void)cap_revoke(request.context_cap, 0u);
 		registry_use_end();
 		return local_error(REGISTRY_STATUS_RESOURCE_FAILURE, status);
 	}
 	request.query = *query;
 	request.signal_capability = delegated;
 	result = call_fixed_cap(held_registry_cap, &request, sizeof(request), &response, sizeof(response));
-	registry_use_end();
 	if (result.status == REGISTRY_STATUS_OK) result.status = response.status;
 	if (result.status != REGISTRY_STATUS_OK) {
 		(void)cap_revoke(delegated, 0u);
-		return result;
+		(void)cap_revoke(request.context_cap, 0u);
 	}
+	registry_use_end();
+	if (result.status != REGISTRY_STATUS_OK) return result;
 	*out_subscription_id = response.subscription_id;
 	*out_counter = response.counter;
 	return result;

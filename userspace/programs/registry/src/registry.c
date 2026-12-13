@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include <system/capability.h>
+#include <system/process.h>
 #include <system/signal.h>
 
 struct registry_advertisement {
@@ -20,6 +21,7 @@ struct registry_state_watch {
 	uint64_t id;
 	process_id_t owner;
 	struct registry_protocol_query query;
+	cap_id_t context_capability;
 	cap_id_t signal_capability;
 	uint64_t liveness_object_id;
 	uint64_t counter;
@@ -47,10 +49,13 @@ static struct registry_state_watch* watches;
 static uint64_t next_watch_id = 1u;
 static uint64_t next_liveness_object_id = REGISTRY_SERVICE_OBJECT_ID + 1u;
 static channel_id_t registry_endpoint = CHANNEL_ID_INVALID;
+static cap_id_t registry_self = CAP_ID_INVALID;
 
-bool registry_state_initialize(channel_id_t endpoint) {
-	if (endpoint == CHANNEL_ID_INVALID || registry_endpoint != CHANNEL_ID_INVALID) return false;
+bool registry_state_initialize(channel_id_t endpoint, cap_id_t self) {
+	if (endpoint == CHANNEL_ID_INVALID || registry_endpoint != CHANNEL_ID_INVALID || self == CAP_ID_INVALID)
+		return false;
 	registry_endpoint = endpoint;
+	registry_self = self;
 	return true;
 }
 
@@ -170,6 +175,7 @@ static void remove_watch(struct registry_state_watch** cursor) {
 	*cursor = removed->next;
 	(void)cap_unpublish(registry_endpoint, removed->liveness_object_id);
 	(void)cap_drop(removed->signal_capability);
+	(void)cap_drop(removed->context_capability);
 	free(removed);
 }
 
@@ -182,7 +188,10 @@ static void notify_watches(const struct registry_advertisement* old_ad, const st
 		bool matches = (old_ad != NULL && query_matches(&watch->query, old_ad)) ||
 		               (new_ad != NULL && query_matches(&watch->query, new_ad));
 
-		if (cap_valid(watch->signal_capability, &valid) != SYSCALL_STATUS_OK || !valid) {
+		if (process_validate_capability(
+					registry_self, watch->context_capability, REGISTRY_CONTEXT_PROOF_RIGHTS, &valid) !=
+						SYSCALL_STATUS_OK ||
+				!valid || cap_valid(watch->signal_capability, &valid) != SYSCALL_STATUS_OK || !valid) {
 			remove_watch(cursor);
 			continue;
 		}
@@ -528,7 +537,7 @@ enum registry_status registry_state_browse(const char* namespace_path, uint64_t 
 }
 
 enum registry_status registry_state_watch(process_id_t owner, const struct registry_protocol_query* query,
-		cap_id_t signal_capability, uint64_t* out_subscription_id, uint64_t* out_counter) {
+		cap_id_t context_capability, cap_id_t signal_capability, uint64_t* out_subscription_id, uint64_t* out_counter) {
 	struct registry_state_watch* watch;
 	struct signal_send_response response;
 	bool valid = false;
@@ -546,6 +555,7 @@ enum registry_status registry_state_watch(process_id_t owner, const struct regis
 		.id = next_watch_id++,
 		.owner = owner,
 		.query = *query,
+		.context_capability = context_capability,
 		.signal_capability = signal_capability,
 		.counter = 1u,
 		.next = watches,

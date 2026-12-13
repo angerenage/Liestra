@@ -11,7 +11,10 @@ struct registry_withdraw_transaction;
 struct registry_unwatch_transaction;
 
 /* Bind registry state to the server channel used for watch-owner liveness objects. */
-bool registry_state_initialize(channel_id_t endpoint);
+bool registry_state_initialize(channel_id_t endpoint, cap_id_t self);
+
+/* Verify a context grant delegated by the caller and issued by the trusted provider. */
+enum registry_status registry_context_validate(cap_id_t self, cap_id_t provider, process_id_t caller, cap_id_t context);
 
 /* Prepare an advertisement change without publishing it before reply acknowledgement. */
 enum registry_status registry_state_advertise_prepare(process_id_t registry_pid, process_id_t owner,
@@ -49,7 +52,7 @@ enum registry_status registry_state_browse(const char* namespace_path, uint64_t 
 
 /* Register a protocol watch and send its initial counter value. */
 enum registry_status registry_state_watch(process_id_t owner, const struct registry_protocol_query* query,
-		cap_id_t signal_capability, uint64_t* out_subscription_id, uint64_t* out_counter);
+		cap_id_t context_capability, cap_id_t signal_capability, uint64_t* out_subscription_id, uint64_t* out_counter);
 
 /* Prepare watch removal without changing state before reply acknowledgement. */
 enum registry_status registry_state_unwatch_prepare(

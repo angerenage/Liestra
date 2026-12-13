@@ -1347,6 +1347,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				break;
 			case SUPERVISED_CONTEXT_MANAGER:
 				reset_context_manager(init);
+				registry_watches_ready = false;
 				break;
 			case SUPERVISED_VFS:
 				vfs_started = false;

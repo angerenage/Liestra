@@ -20,7 +20,7 @@ An existing selector owned by another PID returns `REGISTRY_STATUS_CONFLICT`. Th
 
 ## Acquiring a service
 
-`registry_state_acquire()` validates the query and service name, removes invalid advertisements, then finds the named compatible record. `grant_advertisement()` delegates exactly `client_rights` from the registry-held grant to the authenticated caller.
+After [context validation](contextual-discovery.md), `registry_state_acquire()` validates the query and service name, removes invalid advertisements, then finds the named compatible record. `grant_advertisement()` delegates exactly `client_rights` from the registry-held grant to the authenticated caller.
 
 The returned `registry_service_handle` contains:
 
@@ -34,7 +34,7 @@ If the reply cannot be delivered, the server revokes the newly created client gr
 
 ## Privileged grants
 
-`REGISTRY_OP_GRANT` delegates a named service directly to an arbitrary target PID. `dispatch_request()` permits it only when the authenticated caller equals the init PID supplied at registry startup.
+`REGISTRY_OP_GRANT` delegates a named service directly to an arbitrary target PID. `dispatch_request()` permits it only when the authenticated caller equals the init PID supplied at registry startup and a valid context is presented.
 
 Unlike ordinary acquire, `registry_state_grant()` does not clamp requested rights to `client_rights`. The kernel still requires the request to be a subset of the broader grant retained by the registry. Init uses this operation when placing service capabilities into a new process rather than first acquiring them for itself.
 

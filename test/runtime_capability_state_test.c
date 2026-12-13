@@ -20,6 +20,8 @@ static cap_id_t dropped[32];
 static size_t dropped_count;
 static size_t registry_info_calls;
 static process_id_t last_delegate_target;
+static cap_id_t last_context_source;
+static size_t context_revoke_count;
 static bool block_registry_call;
 static bool registry_call_entered;
 static bool release_registry_call;
@@ -64,17 +66,22 @@ syscall_status_t stream_write(cap_id_t stream_cap, const void* data, size_t size
 	return SYSCALL_STATUS_OK;
 }
 
+syscall_status_t cap_valid(cap_id_t capability, bool* out_valid) {
+	*out_valid = capability == 60u || capability == 61u || capability == 70u;
+	return SYSCALL_STATUS_OK;
+}
+
 syscall_status_t cap_delegate(cap_id_t source, process_id_t target, cap_rights_t rights, cap_id_t* out_capability) {
-	(void)source;
-	(void)rights;
+	bool context = rights == REGISTRY_CONTEXT_PROOF_RIGHTS;
 	last_delegate_target = target;
-	if (out_capability != NULL) *out_capability = 300u;
+	if (context) last_context_source = source;
+	if (out_capability != NULL) *out_capability = context ? 301u : (rights == CAP_CALL ? 302u : 300u);
 	return SYSCALL_STATUS_OK;
 }
 
 syscall_status_t cap_revoke(cap_id_t capability, cap_rights_t rights) {
-	(void)capability;
 	(void)rights;
+	if (capability == 301u) context_revoke_count++;
 	return SYSCALL_STATUS_OK;
 }
 
@@ -96,7 +103,28 @@ syscall_status_t cap_call(cap_id_t capability, const void* request, size_t reque
 		registry_info_calls++;
 		return SYSCALL_STATUS_OK;
 	}
+	if (header->op == REGISTRY_OP_SET_CONTEXT_PROVIDER) {
+		const struct registry_set_context_provider_request* set = request;
+		if (request_size != sizeof(*set) || set->capability != 302u ||
+				response_capacity < sizeof(struct registry_response))
+			return SYSCALL_STATUS_BAD_ARGUMENT;
+		*(struct registry_response*)response = (struct registry_response){.status = REGISTRY_STATUS_OK};
+		*result_value = sizeof(struct registry_response);
+		return SYSCALL_STATUS_OK;
+	}
+	if (header->op == REGISTRY_OP_ACQUIRE) {
+		const struct registry_acquire_request* acquire = request;
+		struct registry_acquire_response* acquired = response;
+		if (request_size != sizeof(*acquire) || acquire->context_cap != 301u || response_capacity < sizeof(*acquired))
+			return SYSCALL_STATUS_BAD_ARGUMENT;
+		*acquired = (struct registry_acquire_response){.status = REGISTRY_STATUS_OK, .handle = {.capability = 400u}};
+		*result_value = sizeof(*acquired);
+		return SYSCALL_STATUS_OK;
+	}
 	if (header->op == REGISTRY_OP_WATCH) {
+		const struct registry_watch_request* req = request;
+		if (request_size != sizeof(*req) || req->context_cap != 301u || req->signal_capability != 300u)
+			return SYSCALL_STATUS_BAD_ARGUMENT;
 		struct registry_watch_response* watch = response;
 
 		if (response_capacity < sizeof(*watch)) return SYSCALL_STATUS_FAILED;
@@ -188,6 +216,7 @@ static bool registry_replacement_invalidates_pid_cache(void) {
 	uint64_t subscription;
 	uint64_t counter;
 
+	if (context_set_capability(60u) != SYSCALL_STATUS_OK) return false;
 	if (registry_set_capability(100u) != SYSCALL_STATUS_OK) return false;
 	if (registry_watch(&query, 50u, &subscription, &counter).status != REGISTRY_STATUS_OK ||
 			last_delegate_target != 1000u || registry_info_calls != 1u)
@@ -252,10 +281,26 @@ static bool registry_replacement_waits_for_complete_operation(void) {
 	       registry_get_capability() == 300u && drop_count(200u) == 1u;
 }
 
+static bool registry_context_selection(void) {
+	const struct registry_protocol_query query = {0};
+	struct registry_service_handle handle;
+	size_t previous = context_revoke_count;
+	if (registry_set_context_provider(70u).status != REGISTRY_STATUS_OK) return false;
+	if (registry_acquire(&query, "test", &handle).status != REGISTRY_STATUS_OK || last_context_source != 60u ||
+			handle.capability != 400u || context_revoke_count != previous + 1u)
+		return false;
+	if (registry_acquire_in_context(61u, &query, "test", &handle).status != REGISTRY_STATUS_OK ||
+			last_context_source != 61u || context_get_capability() != 60u || context_revoke_count != previous + 2u)
+		return false;
+	if (registry_acquire_in_context(62u, &query, "test", &handle).status != REGISTRY_STATUS_DENIED) return false;
+	return registry_acquire_in_context(CAP_ID_INVALID, &query, "test", &handle).status == REGISTRY_STATUS_DENIED;
+}
+
 int main(void) {
 	if (!standard_stream_replacement_waits_for_users()) return 1;
 	if (!setters_drop_replaced_grants_once()) return 2;
 	if (!registry_replacement_invalidates_pid_cache()) return 3;
 	if (!registry_replacement_waits_for_complete_operation()) return 4;
+	if (!registry_context_selection()) return 5;
 	return 0;
 }
