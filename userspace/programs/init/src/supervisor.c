@@ -317,10 +317,9 @@ static bool launch_bootfs(const struct init_state* init, cap_id_t* out_process_c
 	return launched;
 }
 
-static bool launch_time_service(const struct init_state* init, const char* timezone) {
+static bool launch_time_service(const struct init_state* init, const char* timezone, cap_id_t* out_process_cap) {
 	struct program_capability_argument argument;
 	cap_id_t boot_time = CAP_ID_INVALID;
-	cap_id_t process = CAP_ID_INVALID;
 	const char* argv[] = {timezone};
 	bool launched;
 
@@ -329,10 +328,8 @@ static bool launch_time_service(const struct init_state* init, const char* timez
 			SYSCALL_STATUS_OK)
 		return false;
 	argument = (struct program_capability_argument){.capability = boot_time, .rights = CAP_CALL | CAP_READ};
-	launched = installed_launch(init, "time.elf", "time", 1u, argv, 1u, &argument, &process);
-	if (cap_drop(boot_time) != SYSCALL_STATUS_OK) return false;
-	if (!launched || process_detach(process) != SYSCALL_STATUS_OK) return false;
-	return cap_drop(process) == SYSCALL_STATUS_OK;
+	launched = installed_launch(init, "time.elf", "time", 1u, argv, 1u, &argument, out_process_cap);
+	return cap_drop(boot_time) == SYSCALL_STATUS_OK && launched;
 }
 
 static bool launch_terminal(const struct init_state* init, bool* out_launched, cap_id_t* out_process_cap) {
@@ -792,6 +789,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 		[SUPERVISED_KEYBOARD_CONTROLLER] = {.description = "keyboard controller"},
 		[SUPERVISED_TEXT_INPUT] = {.description = "text input"},
 		[SUPERVISED_DEVICE_MANAGER] = {.description = "device manager"},
+		[SUPERVISED_TIME] = {.description = "time"},
 		[SUPERVISED_SHELL] = {.description = "shell"},
 	};
 	static const struct registry_service_selector vfs_selector = {
@@ -862,7 +860,6 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 	bool text_input_started = false;
 	bool tty_session_started = false;
 	bool tty_session_ready = false;
-	bool time_started = false;
 	bool shell_started = false;
 	bool loader_started = false;
 	bool registry_restart_pending = false;
@@ -1079,12 +1076,18 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			continue;
 		}
 		/* time.elf lives on the configured root, not the pre-pivot bootfs namespace. */
-		if (configured_mounts_ready && loader_started && !time_started) {
-			if (!launch_time_service(init, configuration.timezone)) {
-				printf("init: time service launch failed\n");
+		if (configured_mounts_ready && loader_started &&
+				processes[SUPERVISED_TIME].state == SUPERVISED_PROCESS_STOPPED) {
+			cap_id_t process_cap = CAP_ID_INVALID;
+			process_begin_launch(&processes[SUPERVISED_TIME]);
+			bool launched = launch_time_service(init, configuration.timezone, &process_cap);
+			if (!process_finish_launch(&processes[SUPERVISED_TIME],
+						SUPERVISED_TIME,
+						self.self_cap,
+						supervisor_control,
+						launched,
+						process_cap))
 				return 1;
-			}
-			time_started = true;
 			continue;
 		}
 		if (configuration_loaded && !loader_started &&
@@ -1381,6 +1384,8 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				break;
 			case SUPERVISED_SHELL:
 				shell_started = false;
+				break;
+			case SUPERVISED_TIME:
 				break;
 			case SUPERVISED_PROCESS_COUNT:
 				return 1;

@@ -1,6 +1,6 @@
 # Supervision and restart
 
-`supervisor_run()` in `userspace/programs/init/src/supervisor.c` is a fixed event-driven state machine. It supervises the registry, VFS, bootfs, terminal, TTY session, userspace loader, input manager, keyboard controller, text input, device manager, and shell.
+`supervisor_run()` in `userspace/programs/init/src/supervisor.c` is a fixed event-driven state machine. It supervises the registry, context manager, VFS, bootfs, terminal, TTY session, userspace loader, input manager, keyboard controller, text input, device manager, time service, and shell.
 
 ## Process state
 

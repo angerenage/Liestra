@@ -1,5 +1,16 @@
 #pragma once
 
+/*
+ * System time capability protocol.
+ *
+ * The time service provides boot and current local civil time,
+ * monotonic time, and configured timezone information.
+ * Clients can also acquire a Signal capability providing
+ * periodic time updates at one-second intervals.
+ *
+ * Current specification version: 1.0-beta
+ */
+
 #include <stdint.h>
 
 #include <base/cap.h>
