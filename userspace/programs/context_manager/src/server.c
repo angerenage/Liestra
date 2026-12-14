@@ -454,6 +454,52 @@ static void acquire_domain(struct environment_record* env, const struct cap_requ
 	if (!reply_grant(call, grant)) (void)cap_revoke(grant, 0u);
 }
 
+/* Generic issuance, not an elevation policy. The caller must already hold
+ * management rights on this exact context object. */
+static void issue_context(struct context_manager* manager, const struct context_record* ctx,
+		const struct cap_request* call, const void* data) {
+	struct context_issue_request req;
+	if (!require(call, CAP_MANAGE | CAP_DELEGATE, sizeof(req), sizeof(struct context_manager_cap_response))) return;
+	memcpy(&req, data, sizeof(req));
+	bool valid = false;
+	syscall_status_t status = process_validate_delegated_capability(
+			manager->self, req.parent, CAP_DERIVE, call->caller, CAP_ID_INVALID, &valid);
+	if (status != SYSCALL_STATUS_OK || !valid) {
+		reply(call, SYSCALL_STATUS_DENIED);
+		return;
+	}
+	cap_id_t guard = CAP_ID_INVALID, grant = CAP_ID_INVALID;
+	cap_rights_t allowed = CONTEXT_DEFAULT_RIGHTS & ctx->info.default_rights & call->rights;
+	if (req.target == PROCESS_PID_INVALID || !rights_valid(req.rights, allowed)) {
+		status = SYSCALL_STATUS_BAD_ARGUMENT;
+		goto done;
+	}
+	cap_rights_t guard_rights = req.rights | CAP_MANAGE;
+	status = cap_delegate(call->cap_id, manager->pid, guard_rights, &guard);
+	if (status != SYSCALL_STATUS_OK) goto done;
+	status = cap_publish(manager->endpoint, ctx->info.id, req.target, req.rights, req.parent, &grant);
+	if (status != SYSCALL_STATUS_OK) goto done;
+	if (process_validate_capability(manager->self, guard, guard_rights, &valid) != SYSCALL_STATUS_OK || !valid ||
+			process_validate_capability(manager->self, req.parent, CAP_DERIVE, &valid) != SYSCALL_STATUS_OK || !valid) {
+		status = SYSCALL_STATUS_DENIED;
+		goto done;
+	}
+	/* Dropping the temporary proof preserves the issued grant beneath the
+	 * caller's original lifetime parent. */
+	if (cap_drop(req.parent) != SYSCALL_STATUS_OK) {
+		status = SYSCALL_STATUS_DENIED;
+		goto done;
+	}
+	(void)cap_drop(guard);
+	if (!reply_grant(call, grant)) (void)cap_revoke(grant, 0u);
+	return;
+done:
+	if (grant != CAP_ID_INVALID) (void)cap_revoke(grant, 0u);
+	if (guard != CAP_ID_INVALID) (void)cap_drop(guard);
+	(void)cap_drop(req.parent);
+	reply(call, status);
+}
+
 void context_manager_dispatch(struct context_manager* manager, const struct cap_request* call, const void* data) {
 	struct context_manager_request_header header;
 	if (manager == NULL || call == NULL) return;
@@ -496,7 +542,8 @@ void context_manager_dispatch(struct context_manager* manager, const struct cap_
 	for (env = manager->environments; env != NULL; env = env->next) {
 		struct context_record* ctx = find_context(env, call->object_id);
 		if (ctx == NULL || !ctx->published) continue;
-		if (header.op != CONTEXT_OP_INFO) reply(call, SYSCALL_STATUS_BAD_ARGUMENT);
+		if (header.op == CONTEXT_OP_ISSUE) issue_context(manager, ctx, call, data);
+		else if (header.op != CONTEXT_OP_INFO) reply(call, SYSCALL_STATUS_BAD_ARGUMENT);
 		else if (require(call, CAP_READ, sizeof(header), sizeof(ctx->info)))
 			(void)channel_reply(call->call_id, &ctx->info, sizeof(ctx->info), SYSCALL_STATUS_OK);
 		return;

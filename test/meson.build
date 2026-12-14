@@ -912,16 +912,22 @@ foreach t : test_suites
 		test_link_with = base_test_lib
 	elif test_link_target == 'core'
 		test_link_with = core_test_lib
+	elif test_link_target == 'libyaml'
+		test_link_with = [base_test_lib, libyaml_test_lib]
 	else
 		error('unknown hosted test link target: ' + test_link_target)
 	endif
 	test_link_with = t.get('link_with', test_link_with)
+	test_include_directories = [test_inc] + t.get('include_directories', [])
+	if test_link_target == 'libyaml'
+		test_include_directories += [libyaml_test_inc]
+	endif
 
 	exe = executable(
 		t['name'] + '_test',
 		sources: t['sources'],
 		native: true,
-		include_directories: [test_inc] + t.get('include_directories', []),
+		include_directories: test_include_directories,
 		dependencies: [criterion, threads],
 		link_with: test_link_with,
 		link_whole: t.get('link_whole', []),

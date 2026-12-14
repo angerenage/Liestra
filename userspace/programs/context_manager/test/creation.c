@@ -136,6 +136,21 @@ syscall_status_t process_self_info(struct self_info* out) {
 	return SYSCALL_STATUS_FAILED;
 }
 
+syscall_status_t process_validate_capability(cap_id_t self, cap_id_t cap, cap_rights_t rights, bool* valid) {
+	(void)self;
+	(void)cap;
+	(void)rights;
+	*valid = false;
+	return SYSCALL_STATUS_OK;
+}
+
+syscall_status_t process_validate_delegated_capability(
+		cap_id_t self, cap_id_t cap, cap_rights_t rights, process_id_t delegator, cap_id_t provider, bool* valid) {
+	(void)delegator;
+	(void)provider;
+	return process_validate_capability(self, cap, rights, valid);
+}
+
 struct registry_call_result registry_advertise(
 		const struct registry_service_selector* selector, uint32_t minor, cap_id_t cap, cap_rights_t rights) {
 	(void)selector;

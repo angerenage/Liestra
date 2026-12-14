@@ -3,6 +3,11 @@
 #include <system/capability.h>
 #include <runtime/context_manager.h>
 
+/* Some focused consumers mock only cap_call_syscall(). Keep the optional
+ * issuance helpers from imposing unrelated linker requirements on them. */
+#pragma weak cap_delegate
+#pragma weak cap_revoke
+
 static bool copy_name(char* out, const char* name) {
 	if (name == NULL) return true;
 	size_t length = strlen(name);
@@ -115,4 +120,21 @@ syscall_status_t environment_acquire_domain(cap_id_t environment, cap_rights_t r
 syscall_status_t context_get_info(cap_id_t context, struct context_info* out) {
 	const struct context_manager_request_header req = {.op = CONTEXT_OP_INFO};
 	return fixed_call(context, &req, sizeof(req), out, sizeof(*out));
+}
+
+syscall_status_t context_issue(cap_id_t context, process_id_t manager_pid, cap_id_t parent, process_id_t target,
+		cap_rights_t rights, cap_id_t* out) {
+	if (out == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
+	*out = CAP_ID_INVALID;
+	if (context == CAP_ID_INVALID || parent == CAP_ID_INVALID || manager_pid == PROCESS_PID_INVALID ||
+			target == PROCESS_PID_INVALID || !rights_valid(rights, CONTEXT_DEFAULT_RIGHTS))
+		return SYSCALL_STATUS_BAD_ARGUMENT;
+	if (cap_delegate == NULL) return SYSCALL_STATUS_FAILED;
+
+	struct context_issue_request req = {.header = {.op = CONTEXT_OP_ISSUE}, .target = target, .rights = rights};
+	syscall_status_t status = cap_delegate(parent, manager_pid, CAP_DERIVE, &req.parent);
+	if (status != SYSCALL_STATUS_OK) return status;
+	status = grant_call(context, &req, sizeof(req), out);
+	if (status != SYSCALL_STATUS_OK && cap_revoke != NULL) (void)cap_revoke(req.parent, 0u);
+	return status;
 }

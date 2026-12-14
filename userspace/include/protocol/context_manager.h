@@ -44,7 +44,8 @@ typedef uint64_t context_id_t;
 #define CONTEXT_MANAGER_FULL_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_ALLOCATE | CAP_DELEGATE | CAP_REVOKE))
 #define ENVIRONMENT_FULL_RIGHTS                                                                                        \
 	((cap_rights_t)(CAP_CALL | CAP_READ | CAP_ALLOCATE | CAP_MANAGE | CAP_DERIVE | CAP_DELEGATE | CAP_REVOKE))
-#define CONTEXT_FULL_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_READ | CAP_EXEC | CAP_DERIVE | CAP_DELEGATE | CAP_REVOKE))
+#define CONTEXT_FULL_RIGHTS                                                                                            \
+	((cap_rights_t)(CAP_CALL | CAP_READ | CAP_EXEC | CAP_DERIVE | CAP_DELEGATE | CAP_REVOKE | CAP_MANAGE))
 #define CONTEXT_DEFAULT_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_READ | CAP_EXEC | CAP_DERIVE | CAP_DELEGATE))
 
 enum context_manager_op {
@@ -61,6 +62,7 @@ enum environment_op {
 
 enum context_op {
 	CONTEXT_OP_INFO = 6u,
+	CONTEXT_OP_ISSUE,
 };
 
 struct context_manager_request_header {
@@ -109,6 +111,14 @@ struct environment_acquire_context_request {
 
 struct environment_acquire_domain_request {
 	struct context_manager_request_header header;
+	cap_rights_t rights;
+};
+
+/* Issue ordinary target-context rights under a distinct lifetime parent. */
+struct context_issue_request {
+	struct context_manager_request_header header;
+	cap_id_t parent;
+	process_id_t target;
 	cap_rights_t rights;
 };
 

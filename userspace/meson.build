@@ -152,6 +152,7 @@ subdir('programs/registry/lib')
 subdir('programs/vfs')
 userspace_link_libs += vfs_client
 subdir('programs/context_manager')
+subdir('programs/identity_manager')
 subdir('programs/loader')
 subdir('programs/device_manager')
 subdir('lib/block')
@@ -212,6 +213,12 @@ system_configuration = configure_file(
 	copy : true,
 )
 
+identity_configuration = configure_file(
+	input : 'config/identities.yaml',
+	output : 'identities.yaml',
+	copy : true,
+)
+
 keyboard_qwerty_layout = configure_file(
 	input : 'config/keyboard_qwerty.xml',
 	output : 'keyboard_qwerty.xml',
@@ -255,6 +262,7 @@ userspace_root_programs = userspace_programs
 userspace_root_files = [
 	[driver_catalog, 'etc/drivers.yaml'],
 	[system_configuration, 'etc/system.yaml'],
+	[identity_configuration, 'etc/identities.yaml'],
 	[keyboard_qwerty_layout, 'etc/keyboard_qwerty.xml'],
 	[keyboard_azerty_layout, 'etc/keyboard_azerty.xml'],
 	[commit_mono_regular_font, 'share/fonts/CommitMono.otf'],

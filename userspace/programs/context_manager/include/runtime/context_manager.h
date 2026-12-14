@@ -27,3 +27,8 @@ syscall_status_t environment_acquire_domain(cap_id_t environment, cap_rights_t r
 
 /* Retrieves metadata for a context capability. */
 syscall_status_t context_get_info(cap_id_t context, struct context_info* out);
+
+/* Issues a context capability to a target process with the requested rights.
+ * The parent must be a direct grant to the Context Manager with CAP_DERIVE. */
+syscall_status_t context_issue(cap_id_t context, process_id_t manager_pid, cap_id_t parent, process_id_t target,
+		cap_rights_t rights, cap_id_t* out);
