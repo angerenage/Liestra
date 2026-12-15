@@ -1,8 +1,14 @@
 format_version: 1
 
-users: []
+users:
+  - uid: 0
+    name: root
+    primary_gid: 0
+    home: /root
 
-groups: []
+groups:
+  - gid: 0
+    name: root
 
 retired_uids: []
 retired_gids: []

@@ -30,6 +30,8 @@
 #include <runtime/registry.h>
 #include <runtime/vfs.h>
 
+#include "identity.h"
+
 #define TERMINAL_PROTOCOL_VERSION_MAJOR 1u
 #define TERMINAL_PROTOCOL_VERSION_MINOR 0u
 #define TTY_SESSION_PROTOCOL_VERSION_MAJOR 1u
@@ -804,6 +806,16 @@ bool installed_launch_identity_manager(struct init_state* init, cap_id_t* out_pr
 			message.payload.args[0] == message.payload.args[1] || message.payload.args[0] == message.payload.args[2] ||
 			message.payload.args[1] == message.payload.args[2] || message.payload.args[3] != environment.id)
 		goto done;
+
+	syscall_status_t binding =
+			init_bind_root_group(message.payload.args[0], message.payload.args[2], context_get_capability());
+	if (binding != SYSCALL_STATUS_OK) {
+		printf("init: failed to bind initial context to root group: %u\n", (unsigned)binding);
+		(void)cap_drop(message.payload.args[0]);
+		(void)cap_drop(message.payload.args[1]);
+		(void)cap_drop(message.payload.args[2]);
+		goto done;
+	}
 
 	init->identity_public_cap = message.payload.args[0];
 	init->identity_admin_cap = message.payload.args[1];
