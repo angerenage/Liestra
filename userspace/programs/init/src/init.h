@@ -13,9 +13,13 @@ struct init_state {
 	cap_id_t memory_allocator_cap;
 	cap_id_t registry_cap;
 	cap_id_t context_manager_cap;
+	process_id_t context_manager_pid;
 	cap_id_t host_environment_cap;
 	cap_id_t host_shadow_cap;
 	cap_id_t initial_shadow_cap;
+	cap_id_t identity_public_cap;
+	cap_id_t identity_admin_cap;
+	cap_id_t identity_binder_cap;
 	uint32_t argc;
 	const char* argv_data;
 	size_t argv_size;

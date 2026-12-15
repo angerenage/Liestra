@@ -13,6 +13,7 @@
 
 #include <protocol/context_manager.h>
 #include <protocol/filesystem.h>
+#include <protocol/identity_manager.h>
 #include <protocol/terminal.h>
 #include <protocol/tty_session.h>
 #include <protocol/vfs.h>
@@ -22,6 +23,7 @@
 #include <system/module.h>
 #include <system/process.h>
 #include <system/signal.h>
+#include <system/time.h>
 #include <runtime/context.h>
 #include <runtime/context_manager.h>
 #include <runtime/program.h>
@@ -492,6 +494,7 @@ bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_pro
 		goto failed;
 	}
 	init->context_manager_cap = message.payload.args[0];
+	init->context_manager_pid = manager_pid;
 	init->host_environment_cap = message.payload.args[1];
 	init->host_shadow_cap = message.payload.args[2];
 	init->initial_shadow_cap = context_shadow;
@@ -722,6 +725,98 @@ bool installed_launch(const struct init_state* init, const char* file_name, cons
 			false,
 			true,
 			out_process_cap);
+}
+
+static bool identity_wait_ready(cap_id_t ready, process_id_t pid, struct signal_message* message) {
+	for (size_t attempt = 0u; attempt <= 200u; attempt++) {
+		bool received = false;
+		if (signal_read(ready, message, &received) != SYSCALL_STATUS_OK) return false;
+		if (received) return message->sender == pid;
+		if (attempt == 200u || sleep_ms(50u) != SYSCALL_STATUS_OK) return false;
+	}
+	return false;
+}
+
+bool installed_launch_identity_manager(struct init_state* init, cap_id_t* out_process_cap) {
+	const struct registry_protocol_query query = {
+		.namespace_path = VFS_NAMESPACE,
+		.protocol = VFS_PROTOCOL_NAME,
+		.major = VFS_PROTOCOL_VERSION_MAJOR,
+		.minor = VFS_PROTOCOL_VERSION_MINOR,
+	};
+	struct registry_service_handle vfs = {.capability = CAP_ID_INVALID};
+	struct filesystem_node_handle directory = {.capability = CAP_ID_INVALID};
+	struct environment_info environment;
+	struct self_info self = {0};
+	struct process_info_response child;
+	struct signal_message message;
+	cap_id_t ready = CAP_ID_INVALID;
+	char init_pid[32], provider_pid[32];
+	const char* arguments[] = {init_pid, provider_pid};
+	bool success = false;
+
+	if (init == NULL || out_process_cap == NULL || *out_process_cap != CAP_ID_INVALID ||
+			init->context_manager_cap == CAP_ID_INVALID || init->context_manager_pid == PROCESS_PID_INVALID ||
+			init->host_environment_cap == CAP_ID_INVALID || init->identity_public_cap != CAP_ID_INVALID ||
+			init->identity_admin_cap != CAP_ID_INVALID || init->identity_binder_cap != CAP_ID_INVALID)
+		return false;
+	if (process_self_info(&self) != SYSCALL_STATUS_OK) goto done;
+	if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
+	if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
+	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
+	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
+	if (self.pid == PROCESS_PID_INVALID ||
+			snprintf(init_pid, sizeof(init_pid), "%llu", (unsigned long long)self.pid) <= 0 ||
+			snprintf(provider_pid, sizeof(provider_pid), "%llu", (unsigned long long)init->context_manager_pid) <= 0 ||
+			environment_get_info(init->host_environment_cap, &environment) != SYSCALL_STATUS_OK ||
+			environment.id == ENVIRONMENT_ID_INVALID)
+		goto done;
+
+	struct registry_call_result acquired = registry_acquire(&query, VFS_SERVICE_NAME, &vfs);
+	if (acquired.status != REGISTRY_STATUS_OK || acquired.transport_status != SYSCALL_STATUS_OK) goto done;
+	struct filesystem_call_result opened =
+			vfs_open(vfs.capability, "/etc", sizeof("/etc") - 1u, CAP_READ | CAP_DELEGATE, &directory);
+	if (opened.transport_status != SYSCALL_STATUS_OK || opened.status != FILESYSTEM_STATUS_OK ||
+			directory.info.type != FILESYSTEM_NODE_DIRECTORY)
+		goto done;
+	if (signal_create(&ready) != SYSCALL_STATUS_OK) goto done;
+
+	const struct program_capability_argument capabilities[IDENTITY_STARTUP_CAPABILITY_COUNT] = {
+		[IDENTITY_STARTUP_CONTEXT_PROVIDER] = {.capability = init->context_manager_cap, .rights = CAP_CALL},
+		[IDENTITY_STARTUP_ENVIRONMENT] =
+				{.capability = init->host_environment_cap, .rights = IDENTITY_CONTEXT_PROOF_RIGHTS},
+		[IDENTITY_STARTUP_CONFIGURATION_DIRECTORY] =
+				{.capability = directory.capability, .rights = CAP_CALL | CAP_READ},
+		[IDENTITY_STARTUP_READY] = {.capability = ready, .rights = CAP_SIGNAL},
+	};
+	if (!installed_launch(init,
+				"identity_manager.elf",
+				"identity manager",
+				2u,
+				arguments,
+				IDENTITY_STARTUP_CAPABILITY_COUNT,
+				capabilities,
+				out_process_cap))
+		goto done;
+	if (process_get_info(*out_process_cap, &child) != SYSCALL_STATUS_OK || child.pid == PROCESS_PID_INVALID ||
+			!identity_wait_ready(ready, child.pid, &message) || message.payload.args[0] == CAP_ID_INVALID ||
+			message.payload.args[1] == CAP_ID_INVALID || message.payload.args[2] == CAP_ID_INVALID ||
+			message.payload.args[0] == message.payload.args[1] || message.payload.args[0] == message.payload.args[2] ||
+			message.payload.args[1] == message.payload.args[2] || message.payload.args[3] != environment.id)
+		goto done;
+
+	init->identity_public_cap = message.payload.args[0];
+	init->identity_admin_cap = message.payload.args[1];
+	init->identity_binder_cap = message.payload.args[2];
+	printf("init: identity manager ready for environment %llu\n", (unsigned long long)environment.id);
+	success = true;
+
+done:
+	if (ready != CAP_ID_INVALID) (void)signal_destroy(ready);
+	if (directory.capability != CAP_ID_INVALID) (void)cap_drop(directory.capability);
+	if (vfs.capability != CAP_ID_INVALID) (void)cap_drop(vfs.capability);
+	if (!success) printf("init: identity manager startup failed\n");
+	return success;
 }
 
 bool installed_launch_terminal_session(const struct init_state* init, const char* file_name, const char* description,

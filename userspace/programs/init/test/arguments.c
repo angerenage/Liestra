@@ -83,6 +83,7 @@ Test(init_supervisor, dependency_loss_selects_transitive_running_dependents) {
 	const uint64_t keyboard = 1ull << SUPERVISED_KEYBOARD_CONTROLLER;
 	const uint64_t input_manager = 1ull << SUPERVISED_INPUT_MANAGER;
 	const uint64_t device_manager = 1ull << SUPERVISED_DEVICE_MANAGER;
+	const uint64_t identity_manager = 1ull << SUPERVISED_IDENTITY_MANAGER;
 	const uint64_t context_dependents = ((1ull << SUPERVISED_PROCESS_COUNT) - 1u) &
 	                                    ~((1ull << SUPERVISED_REGISTRY) | (1ull << SUPERVISED_CONTEXT_MANAGER));
 
@@ -91,9 +92,12 @@ Test(init_supervisor, dependency_loss_selects_transitive_running_dependents) {
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_INPUT_MANAGER), keyboard | text_input | shell);
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_KEYBOARD_CONTROLLER), text_input | shell);
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_TEXT_INPUT), shell);
-	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_DEVICE_MANAGER), input_manager | keyboard | text_input | shell);
+	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_DEVICE_MANAGER),
+			input_manager | keyboard | text_input | identity_manager | shell);
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_CONTEXT_MANAGER), context_dependents);
-	cr_assert((supervisor_dependent_mask(SUPERVISED_VFS) & (device_manager | shell)) == (device_manager | shell));
+	cr_assert((supervisor_dependent_mask(SUPERVISED_VFS) & (device_manager | identity_manager | shell)) ==
+			  (device_manager | identity_manager | shell));
+	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_IDENTITY_MANAGER), 0u);
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_LOADER), 0u);
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_BOOTFS), 0u);
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_SHELL), 0u);

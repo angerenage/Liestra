@@ -6,9 +6,33 @@
 #include <system/process.h>
 #include <system/signal.h>
 #include <runtime/context_manager.h>
+#include <runtime/registry_publication.h>
 
 #include "configuration.h"
 #include "server.h"
+
+static bool advertise_public(struct identity_manager* manager) {
+	const struct registry_service_selector selector = {
+		.namespace_path = IDENTITY_MANAGER_NAMESPACE,
+		.protocol = IDENTITY_MANAGER_PROTOCOL_NAME,
+		.major = 1u,
+		.service = IDENTITY_MANAGER_SERVICE_NAME,
+	};
+	cap_id_t service = CAP_ID_INVALID;
+	if (cap_publish(manager->endpoint,
+				IDENTITY_PUBLIC_OBJECT_ID,
+				manager->pid,
+				IDENTITY_PUBLIC_RIGHTS,
+				CAP_ID_INVALID,
+				&service) != SYSCALL_STATUS_OK)
+		return false;
+	struct registry_call_result result = registry_advertise(&selector, 0u, service, IDENTITY_PUBLIC_RIGHTS);
+	if (result.status != REGISTRY_STATUS_OK || result.transport_status != SYSCALL_STATUS_OK) {
+		(void)cap_revoke(service, 0u);
+		return false;
+	}
+	return cap_drop(service) == SYSCALL_STATUS_OK;
+}
 
 static bool parse_pid(const char* text, process_id_t* out) {
 	if (text == NULL || *text == '\0' || *text == '-') return false;
@@ -48,7 +72,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
 
 	if (process_validate_delegated_capability(
-				self.self_cap, environment, IDENTITY_CONTEXT_PROOF_RIGHTS, PROCESS_PID_INVALID, provider, &valid) !=
+				self.self_cap, environment, IDENTITY_CONTEXT_PROOF_RIGHTS, bootstrap, provider, &valid) !=
 					SYSCALL_STATUS_OK ||
 			!valid || environment_get_info(environment, &info) != SYSCALL_STATUS_OK ||
 			info.id == ENVIRONMENT_ID_INVALID)
@@ -75,6 +99,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 		goto done;
 	policy = NULL;
 	self.self_cap = provider = directory = CAP_ID_INVALID;
+	if (!advertise_public(&manager)) goto done;
 
 	struct signal_send_response response;
 	if (signal_send(ready, public_cap, admin_cap, binder_cap, info.id, SIGNAL_SEND_FLAG_NONE, &response) !=
@@ -108,7 +133,17 @@ done:
 	if (provider != CAP_ID_INVALID) (void)cap_drop(provider);
 	if (environment != CAP_ID_INVALID) (void)cap_drop(environment);
 	if (directory != CAP_ID_INVALID) (void)cap_drop(directory);
-	if (ready != CAP_ID_INVALID) (void)cap_drop(ready);
+	if (ready != CAP_ID_INVALID) {
+		struct signal_send_response failure;
+		(void)signal_send(ready,
+				CAP_ID_INVALID,
+				CAP_ID_INVALID,
+				CAP_ID_INVALID,
+				ENVIRONMENT_ID_INVALID,
+				SIGNAL_SEND_FLAG_NONE,
+				&failure);
+		(void)cap_drop(ready);
+	}
 	if (endpoint != CHANNEL_ID_INVALID) (void)channel_destroy(endpoint);
 	if (activity != CAP_ID_INVALID) (void)cap_drop(activity);
 	return 1;

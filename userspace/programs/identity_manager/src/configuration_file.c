@@ -15,7 +15,7 @@ syscall_status_t identity_configuration_load(cap_id_t directory, struct identity
 
 	static const char name[] = "identities.yaml";
 	struct filesystem_node_handle node = {0};
-	if (!succeeded(vfs_directory_open(directory, name, sizeof(name) - 1u, CAP_CALL | CAP_READ, &node)))
+	if (!succeeded(vfs_directory_open(directory, name, sizeof(name) - 1u, CAP_READ, &node)))
 		return SYSCALL_STATUS_UNAVAILABLE;
 
 	syscall_status_t status = SYSCALL_STATUS_BAD_ARGUMENT;

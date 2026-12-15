@@ -83,9 +83,19 @@ static void reset_context_manager(struct init_state* init) {
 	if (init->host_shadow_cap != CAP_ID_INVALID) (void)cap_drop(init->host_shadow_cap);
 	if (init->initial_shadow_cap != CAP_ID_INVALID) (void)cap_drop(init->initial_shadow_cap);
 	init->context_manager_cap = CAP_ID_INVALID;
+	init->context_manager_pid = PROCESS_PID_INVALID;
 	init->host_environment_cap = CAP_ID_INVALID;
 	init->host_shadow_cap = CAP_ID_INVALID;
 	init->initial_shadow_cap = CAP_ID_INVALID;
+}
+
+static void reset_identity_manager(struct init_state* init) {
+	if (init->identity_public_cap != CAP_ID_INVALID) (void)cap_drop(init->identity_public_cap);
+	if (init->identity_admin_cap != CAP_ID_INVALID) (void)cap_drop(init->identity_admin_cap);
+	if (init->identity_binder_cap != CAP_ID_INVALID) (void)cap_drop(init->identity_binder_cap);
+	init->identity_public_cap = CAP_ID_INVALID;
+	init->identity_admin_cap = CAP_ID_INVALID;
+	init->identity_binder_cap = CAP_ID_INVALID;
 }
 
 enum supervisor_event_op {
@@ -802,6 +812,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 		[SUPERVISED_KEYBOARD_CONTROLLER] = {.description = "keyboard controller"},
 		[SUPERVISED_TEXT_INPUT] = {.description = "text input"},
 		[SUPERVISED_DEVICE_MANAGER] = {.description = "device manager"},
+		[SUPERVISED_IDENTITY_MANAGER] = {.description = "identity manager"},
 		[SUPERVISED_TIME] = {.description = "time"},
 		[SUPERVISED_SHELL] = {.description = "shell"},
 	};
@@ -1200,6 +1211,9 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			if (health == CONFIGURED_MOUNT_HEALTH_CHANGED) {
 				configured_mounts_ready = false;
 				driver_catalog_updated = false;
+				if (processes[SUPERVISED_IDENTITY_MANAGER].state == SUPERVISED_PROCESS_RUNNING)
+					(void)process_kill(processes[SUPERVISED_IDENTITY_MANAGER].process_cap,
+							PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);
 			}
 		}
 		if (device_manager_started && !configured_mounts_ready) {
@@ -1210,6 +1224,22 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				configured_mounts_ready = true;
 				continue;
 			}
+		}
+		if (device_manager_started && loader_started && configured_mounts_ready &&
+				processes[SUPERVISED_IDENTITY_MANAGER].state == SUPERVISED_PROCESS_STOPPED) {
+			cap_id_t process_cap = CAP_ID_INVALID;
+			process_begin_launch(&processes[SUPERVISED_IDENTITY_MANAGER]);
+			bool launched = installed_launch_identity_manager(init, &process_cap);
+			if (!process_finish_launch(&processes[SUPERVISED_IDENTITY_MANAGER],
+						SUPERVISED_IDENTITY_MANAGER,
+						self.self_cap,
+						supervisor_control,
+						launched,
+						process_cap))
+				return 1;
+			if (processes[SUPERVISED_IDENTITY_MANAGER].state != SUPERVISED_PROCESS_RUNNING)
+				reset_identity_manager(init);
+			continue;
 		}
 		if (configured_mounts_ready && !driver_catalog_updated) {
 			enum driver_catalog_readiness readiness = update_driver_catalog();
@@ -1392,6 +1422,9 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			case SUPERVISED_DEVICE_MANAGER:
 				device_manager_started = false;
 				driver_catalog_updated = false;
+				break;
+			case SUPERVISED_IDENTITY_MANAGER:
+				reset_identity_manager(init);
 				break;
 			case SUPERVISED_SHELL:
 				shell_started = false;
