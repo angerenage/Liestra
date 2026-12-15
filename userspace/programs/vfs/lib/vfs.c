@@ -3,8 +3,10 @@
 #include <string.h>
 
 #include <protocol/vfs.h>
+#include <protocol/vfs_admin.h>
 #include <system/capability.h>
 #include <runtime/vfs.h>
+#include <runtime/vfs_admin.h>
 
 static struct filesystem_call_result result(enum filesystem_status status, syscall_status_t transport_status) {
 	return (struct filesystem_call_result){.transport_status = transport_status, .status = status};
@@ -195,25 +197,25 @@ static struct filesystem_call_result mount_call(
 
 struct filesystem_call_result vfs_directory_mount(
 		cap_id_t vfs_cap, const void* path, size_t path_size, cap_id_t fs_root_cap, uint32_t flags) {
-	return mount_call(vfs_cap, VFS_OP_MOUNT, path, path_size, fs_root_cap, flags);
+	return mount_call(vfs_cap, VFS_ADMIN_OP_MOUNT, path, path_size, fs_root_cap, flags);
 }
 
 struct filesystem_call_result vfs_directory_replace_mount(
 		cap_id_t vfs_cap, const void* path, size_t path_size, cap_id_t fs_root_cap, uint32_t flags) {
-	return mount_call(vfs_cap, VFS_OP_REPLACE_MOUNT, path, path_size, fs_root_cap, flags);
+	return mount_call(vfs_cap, VFS_ADMIN_OP_REPLACE_MOUNT, path, path_size, fs_root_cap, flags);
 }
 
 struct filesystem_call_result vfs_directory_unmount(cap_id_t vfs_cap, const void* path, size_t path_size) {
-	struct filesystem_call_result call_result = path_call(vfs_cap, VFS_OP_UNMOUNT, path, path_size, true);
+	struct filesystem_call_result call_result = path_call(vfs_cap, VFS_ADMIN_OP_UNMOUNT, path, path_size, true);
 	if (call_result.transport_status != SYSCALL_STATUS_OK)
-		call_result = path_call(vfs_cap, VFS_OP_UNMOUNT, path, path_size, true);
+		call_result = path_call(vfs_cap, VFS_ADMIN_OP_UNMOUNT, path, path_size, true);
 	return call_result;
 }
 
 struct filesystem_call_result vfs_replace_root(
 		cap_id_t vfs_cap, cap_id_t root_cap, uint32_t root_flags, cap_id_t boot_cap) {
 	const struct vfs_replace_root_request request = {
-		.header = {.op = VFS_OP_REPLACE_ROOT},
+		.header = {.op = VFS_ADMIN_OP_REPLACE_ROOT},
 		.root_flags = root_flags,
 		.root_capability = root_cap,
 		.boot_capability = boot_cap,

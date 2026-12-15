@@ -29,7 +29,7 @@ The registry advertisement path is the clearest complete example. `registry_adve
 
 On success, the registry retains the grant and uses its `CAP_DELEGATE` right to create client grants. Withdrawal or owner cleanup later revokes the retained capability. Registry watches use the same sequence with a Signal grant restricted to `CAP_SIGNAL`.
 
-Other protocols establish the target process through their bootstrap or discovery path. `LOADER_V1_OP_LOAD` expects `file_cap` to identify a file grant already delegated to the loader. `VFS_OP_MOUNT` expects `root_capability` to identify a raw-directory grant already owned by the VFS. Sending the caller's original ID without delegation does not transfer access.
+Other protocols establish the target process through their bootstrap or discovery path. `LOADER_V1_OP_LOAD` expects `file_cap` to identify a file grant already delegated to the loader. `VFS_ADMIN_OP_MOUNT` expects `root_capability` to identify a raw-directory grant already owned by the VFS. Sending the caller's original ID without delegation does not transfer access.
 
 ## Provider-to-caller transfer
 

@@ -11,6 +11,7 @@
 #include <base/process.h>
 
 #include <protocol/vfs.h>
+#include <protocol/vfs_admin.h>
 #include <system/capability.h>
 #include <system/channel.h>
 #include <system/process.h>
@@ -21,9 +22,10 @@
 #include <runtime/vfs.h>
 
 #define VFS_SERVICE_OBJECT_ID 1u
+#define VFS_ADMIN_OBJECT_ID 2u
 #define VFS_PROTOCOL_VERSION_MAJOR 1u
 #define VFS_PROTOCOL_VERSION_MINOR 0u
-#define VFS_SERVICE_CLIENT_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_READ | CAP_WRITE | CAP_MANAGE | CAP_DELEGATE))
+#define VFS_SERVICE_CLIENT_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_READ | CAP_WRITE | CAP_DELEGATE))
 
 TRACE_LABEL(trace_directory_enumerate, "vfs/directory/enumerate");
 
@@ -297,7 +299,8 @@ static bool reply_open_directory(const struct cap_request* call, const char* pat
 	directory->mount_id = mount_id;
 	directory->read_only = read_only;
 	directory->attached = true;
-	if (directory_object_id(directory) == 0u || directory_object_id(directory) == VFS_SERVICE_OBJECT_ID) {
+	if (directory_object_id(directory) == 0u || directory_object_id(directory) == VFS_SERVICE_OBJECT_ID ||
+			directory_object_id(directory) == VFS_ADMIN_OBJECT_ID) {
 		release_directory(directory);
 		return reply_transport(call, SYSCALL_STATUS_FAILED);
 	}
@@ -1160,13 +1163,21 @@ static bool dispatch_service(
 		return handle_remove(call, data);
 	case VFS_OP_RENAME:
 		return handle_rename(call, data);
-	case VFS_OP_MOUNT:
+	default:
+		return reply_transport(call, SYSCALL_STATUS_BAD_ARGUMENT);
+	}
+}
+
+static bool dispatch_admin(
+		const struct cap_request* call, const void* data, const struct filesystem_request_header* header) {
+	switch (header->op) {
+	case VFS_ADMIN_OP_MOUNT:
 		return handle_mount(call, data);
-	case VFS_OP_UNMOUNT:
+	case VFS_ADMIN_OP_UNMOUNT:
 		return handle_unmount(call, data);
-	case VFS_OP_REPLACE_ROOT:
+	case VFS_ADMIN_OP_REPLACE_ROOT:
 		return handle_replace_root(call, data);
-	case VFS_OP_REPLACE_MOUNT:
+	case VFS_ADMIN_OP_REPLACE_MOUNT:
 		return handle_replace_mount(call, data);
 	default:
 		return reply_transport(call, SYSCALL_STATUS_BAD_ARGUMENT);
@@ -1206,6 +1217,7 @@ static bool dispatch_request(const struct cap_request* call, const void* data) {
 	if (!request_has_rights(call, CAP_CALL)) return reply_transport(call, SYSCALL_STATUS_DENIED);
 	if (!copy_request(call, data, &header, sizeof(header))) return reply_transport(call, SYSCALL_STATUS_BAD_ARGUMENT);
 	if (call->object_id == VFS_SERVICE_OBJECT_ID) return dispatch_service(call, data, &header);
+	if (call->object_id == VFS_ADMIN_OBJECT_ID) return dispatch_admin(call, data, &header);
 	directory = find_directory(call->object_id);
 	if (directory == NULL) return reply_transport(call, SYSCALL_STATUS_BAD_ARGUMENT);
 	return dispatch_directory(call, directory, data, &header);
@@ -1217,6 +1229,12 @@ static bool advertise_vfs(void) {
 		.protocol = VFS_PROTOCOL_NAME,
 		.major = VFS_PROTOCOL_VERSION_MAJOR,
 		.service = VFS_SERVICE_NAME,
+	};
+	const struct registry_service_selector admin_selector = {
+		.namespace_path = VFS_ADMIN_NAMESPACE,
+		.protocol = VFS_ADMIN_PROTOCOL_NAME,
+		.major = VFS_PROTOCOL_VERSION_MAJOR,
+		.service = VFS_ADMIN_SERVICE_NAME,
 	};
 	struct self_info self;
 	struct registry_call_result result;
@@ -1238,6 +1256,11 @@ static bool advertise_vfs(void) {
 			CAP_ID_INVALID,
 			&vfs_service_cap);
 	if (status != SYSCALL_STATUS_OK) return false;
+	cap_id_t admin = CAP_ID_INVALID;
+	status = cap_publish(vfs_endpoint, VFS_ADMIN_OBJECT_ID, vfs_pid, VFS_ADMIN_RIGHTS, CAP_ID_INVALID, &admin);
+	if (status != SYSCALL_STATUS_OK) return false;
+	result = registry_advertise(&admin_selector, VFS_PROTOCOL_VERSION_MINOR, admin, VFS_ADMIN_RIGHTS);
+	if (result.status != REGISTRY_STATUS_OK || result.transport_status != SYSCALL_STATUS_OK) return false;
 	result = registry_advertise(&selector, VFS_PROTOCOL_VERSION_MINOR, vfs_service_cap, VFS_SERVICE_CLIENT_RIGHTS);
 	return result.status == REGISTRY_STATUS_OK && result.transport_status == SYSCALL_STATUS_OK;
 }
@@ -1245,7 +1268,9 @@ static bool advertise_vfs(void) {
 static void handle_channel_event(const struct channel_event* event) {
 	struct vfs_directory* directory;
 
-	if (event->type != CHANNEL_EVENT_CAP_ZERO_GRANTS || event->object_id == VFS_SERVICE_OBJECT_ID) return;
+	if (event->type != CHANNEL_EVENT_CAP_ZERO_GRANTS || event->object_id == VFS_SERVICE_OBJECT_ID ||
+			event->object_id == VFS_ADMIN_OBJECT_ID)
+		return;
 	directory = find_directory(event->object_id);
 	if (directory == NULL || cap_unpublish_if_unused(vfs_endpoint, event->object_id) != SYSCALL_STATUS_OK) return;
 	unlink_directory(directory);

@@ -17,7 +17,7 @@ Blob and Stream do not define registry identities. They can be implemented by an
 | Service protocol | Definition | Primary provider | Detailed chapter |
 | --- | --- | --- | --- |
 | Registry | `userspace/include/runtime/registry.h` | `userspace/programs/registry/` | [Registry](../registry/index.md) |
-| VFS | `userspace/include/protocol/vfs.h` | `userspace/programs/vfs/` | [VFS](../vfs/index.md) |
+| VFS | `userspace/include/protocol/vfs.h`, `vfs_admin.h` | `userspace/programs/vfs/` | [VFS](../vfs/index.md) |
 | Loader | `userspace/include/protocol/loader.h` | `userspace/programs/loader/` | [Program loading](../program-loading/index.md) |
 | Input device | `userspace/include/protocol/input.h` | HID and PS/2 input providers | [Input and terminal](../input-and-terminal/index.md) |
 | Input manager and text stages | Program-local protocol headers | input manager, keyboard controller, text input | [Input and terminal](../input-and-terminal/index.md) |

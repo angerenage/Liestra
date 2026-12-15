@@ -25,6 +25,7 @@
 #include <runtime/program.h>
 #include <runtime/registry.h>
 #include <runtime/vfs.h>
+#include <runtime/vfs_admin.h>
 
 #include "configuration.h"
 #include "device_manager.h"
@@ -415,8 +416,8 @@ static bool use_terminal_output(void) {
 
 static enum bootfs_mount_readiness mount_bootfs(const struct registry_service_selector* selector, bool at_root) {
 	const struct registry_protocol_query vfs_query = {
-		.namespace_path = VFS_NAMESPACE,
-		.protocol = VFS_PROTOCOL_NAME,
+		.namespace_path = VFS_ADMIN_NAMESPACE,
+		.protocol = VFS_ADMIN_PROTOCOL_NAME,
 		.major = VFS_PROTOCOL_VERSION_MAJOR,
 		.minor = VFS_PROTOCOL_VERSION_MINOR,
 	};
@@ -437,7 +438,7 @@ static enum bootfs_mount_readiness mount_bootfs(const struct registry_service_se
 	bool mounted = false;
 
 	(void)selector;
-	registry_status = registry_acquire(&vfs_query, VFS_SERVICE_NAME, &vfs_service).status;
+	registry_status = registry_acquire(&vfs_query, VFS_ADMIN_SERVICE_NAME, &vfs_service).status;
 	if (registry_status != REGISTRY_STATUS_OK) {
 		printf("init: VFS acquisition for bootfs mount failed: %u\n", (unsigned)registry_status);
 		return BOOTFS_MOUNT_FAILED;
@@ -629,8 +630,8 @@ static enum driver_catalog_readiness update_driver_catalog(void) {
 static enum configured_mount_readiness mount_configured_filesystems(const struct init_configuration* configuration,
 		struct configured_mount_binding* bindings, bool* bootfs_at_root) {
 	const struct registry_protocol_query vfs_query = {
-		.namespace_path = VFS_NAMESPACE,
-		.protocol = VFS_PROTOCOL_NAME,
+		.namespace_path = VFS_ADMIN_NAMESPACE,
+		.protocol = VFS_ADMIN_PROTOCOL_NAME,
 		.major = VFS_PROTOCOL_VERSION_MAJOR,
 		.minor = VFS_PROTOCOL_VERSION_MINOR,
 	};
@@ -642,7 +643,8 @@ static enum configured_mount_readiness mount_configured_filesystems(const struct
 	};
 	struct registry_service_handle vfs = {.capability = CAP_ID_INVALID};
 	bool waiting = false;
-	if (bootfs_at_root == NULL || registry_acquire(&vfs_query, VFS_SERVICE_NAME, &vfs).status != REGISTRY_STATUS_OK)
+	if (bootfs_at_root == NULL ||
+			registry_acquire(&vfs_query, VFS_ADMIN_SERVICE_NAME, &vfs).status != REGISTRY_STATUS_OK)
 		return CONFIGURED_MOUNTS_FAILED;
 	for (size_t order = 0u; order < 2u; order++) {
 		for (size_t index = 0u; index < configuration->mount_count; index++) {

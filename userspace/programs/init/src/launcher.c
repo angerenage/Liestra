@@ -729,7 +729,7 @@ bool installed_launch(const struct init_state* init, const char* file_name, cons
 			out_process_cap);
 }
 
-static bool identity_wait_ready(cap_id_t ready, process_id_t pid, struct signal_message* message) {
+static bool wait_ready(cap_id_t ready, process_id_t pid, struct signal_message* message) {
 	for (size_t attempt = 0u; attempt <= 200u; attempt++) {
 		bool received = false;
 		if (signal_read(ready, message, &received) != SYSCALL_STATUS_OK) return false;
@@ -801,7 +801,7 @@ bool installed_launch_identity_manager(struct init_state* init, cap_id_t* out_pr
 				out_process_cap))
 		goto done;
 	if (process_get_info(*out_process_cap, &child) != SYSCALL_STATUS_OK || child.pid == PROCESS_PID_INVALID ||
-			!identity_wait_ready(ready, child.pid, &message) || message.payload.args[0] == CAP_ID_INVALID ||
+			!wait_ready(ready, child.pid, &message) || message.payload.args[0] == CAP_ID_INVALID ||
 			message.payload.args[1] == CAP_ID_INVALID || message.payload.args[2] == CAP_ID_INVALID ||
 			message.payload.args[0] == message.payload.args[1] || message.payload.args[0] == message.payload.args[2] ||
 			message.payload.args[1] == message.payload.args[2] || message.payload.args[3] != environment.id)

@@ -1,6 +1,6 @@
 # Filesystem and VFS protocols
 
-`userspace/include/protocol/filesystem.h` defines the raw provider protocol. `userspace/include/protocol/vfs.h` defines the mount-aware broker protocol. Both are version 1.0 beta and use `struct filesystem_request_header` as their operation prefix.
+`userspace/include/protocol/filesystem.h` defines the raw provider protocol. `userspace/include/protocol/vfs.h` defines the mount-aware namespace protocol, and `userspace/include/protocol/vfs_admin.h` defines mount administration. These protocols are version 1.0 beta and use `struct filesystem_request_header` as their operation prefix.
 
 ## Raw filesystem objects
 
@@ -17,11 +17,11 @@ Every call needs `CAP_CALL`. Information, read, open, and enumeration need `CAP_
 
 ## VFS objects
 
-The service object implements absolute open, create, remove, rename, mount, exact mount replacement, unmount, and atomic root replacement. It requires read rights for namespace lookup, write rights for mutations, and manage rights for mount changes. The ordinary service grant carries call, read, write, manage, and delegate rights. Delegate authority is needed by clients that open executables or other nodes for later transfer. Absolute open and creation also require every requested node right to be present in the authenticated service grant. A deliberately restricted service grant therefore cannot create stronger returned authority.
+The public service object implements absolute open, create, remove, and rename. It requires read rights for namespace lookup and write rights for mutations. Its registry grant carries call, read, write, and delegate rights. A separate administration object implements mount, exact mount replacement, unmount, and atomic root replacement using call and manage rights, init acquires its capability from `fs/vfs-admin@1.0/root` in the registry. The registry does not yet restrict acquisition of this service. Delegate authority is needed by clients that open executables or other nodes for later transfer. Absolute open and creation also require every requested node right to be present in the authenticated service grant. A deliberately restricted service grant therefore cannot create stronger returned authority.
 
 Files returned by the VFS are raw provider capabilities. Direct file calls therefore use `FILESYSTEM_FILE_OP_*`, not a VFS operation. Directories returned by the VFS are objects on the VFS channel and use `VFS_DIRECTORY_OP_*`. Their operation numbers deliberately differ from part of the raw directory protocol.
 
-The VFS directory surface supports information, enumeration, relative open and creation, remove, deferred remove, sync, and rename. There is no relative mount operation. Mount changes always use the global service and an absolute path.
+The VFS directory surface supports information, enumeration, relative open and creation, remove, deferred remove, sync, and rename. There is no relative mount operation. Mount changes always use the administration object and an absolute path.
 
 ## Rights propagation
 

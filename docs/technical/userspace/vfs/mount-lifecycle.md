@@ -30,11 +30,11 @@ Nested mounts are allowed. A mount with descendants cannot be unmounted. Directo
 
 Raw file capabilities already returned to clients do not pass through the VFS and remain subject only to the provider's lifetime. Dropping the mount root does not revoke them.
 
-`VFS_OP_REPLACE_MOUNT` requires an exact existing mount. It validates and allocates the submitted root before dropping the old grant, then exchanges the mount record on the serialized server thread. Nested mounts remain installed. Directory wrappers associated with the replaced record become detached, while direct raw node capabilities retain their provider-defined lifetime. Repeating the committed request with the same grant and flags succeeds.
+`VFS_ADMIN_OP_REPLACE_MOUNT` requires an exact existing mount. It validates and allocates the submitted root before dropping the old grant, then exchanges the mount record on the serialized server thread. Nested mounts remain installed. Directory wrappers associated with the replaced record become detached, while direct raw node capabilities retain their provider-defined lifetime. Repeating the committed request with the same grant and flags succeeds.
 
 A second ordinary mount at the same path returns already exists. Unmount still rejects a mount with descendants.
 
-Root pivot is the narrow exception. `VFS_OP_REPLACE_ROOT` requires the current namespace to contain only `/`. It prepares a submitted root and read-only boot directory, releases the old root, then installs `/` and `/boot` in one serialized commit. Existing directory wrappers from the old root become detached. Repeating the committed request with the same grants and flags succeeds.
+Root pivot is the narrow exception. `VFS_ADMIN_OP_REPLACE_ROOT` requires the current namespace to contain only `/`. It prepares a submitted root and read-only boot directory, releases the old root, then installs `/` and `/boot` in one serialized commit. Existing directory wrappers from the old root become detached. Repeating the committed request with the same grants and flags succeeds.
 
 Mount, replacement, and unmount helpers retry one transport failure. Repeating a mount or replacement with the same path, submitted root grant, and flags succeeds without adding a second record. Unmounting an absent path also succeeds. These rules make the operations idempotent for reply-loss recovery. Mount installation still removes its new in-memory record when its reply cannot be delivered, allowing the retry to install it again.
 

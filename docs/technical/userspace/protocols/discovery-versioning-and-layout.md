@@ -31,7 +31,7 @@ Discovery determines how the first capability is obtained. Later calls use the s
 Headers under `userspace/include/protocol/` are visible through the common userspace include path. They currently contain:
 
 - `filesystem.h` for raw filesystem nodes
-- `vfs.h` for the mount-aware namespace
+- `vfs.h` for the mount-aware namespace and `vfs_admin.h` for mount administration
 - `loader.h` for prepared program loading
 - `input.h` for logical input devices
 - `device_manager_control.h` for catalog inspection and replacement

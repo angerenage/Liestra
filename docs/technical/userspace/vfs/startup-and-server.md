@@ -1,6 +1,6 @@
 # VFS startup and server state
 
-The VFS executable is `userspace/programs/vfs/src/main.c`. It takes no application capabilities and immediately enters `vfs_server_run()` in `server.c`.
+The VFS executable is `userspace/programs/vfs/src/main.c`. It takes no application capabilities and enters `vfs_server_run()` in `server.c`.
 
 ## Init ordering
 
@@ -15,9 +15,10 @@ Readiness is not the existence of a mounted root. `check_vfs_readiness()` acquir
 1. Read the VFS process ID.
 2. Create one channel and its activity Signal.
 3. Publish object ID 1 to the VFS process with client rights plus `CAP_DELEGATE`.
-4. Advertise the object as `fs/vfs@1.0/root` through the registry.
+4. Publish a distinct administration object to the VFS process.
+5. Advertise it as `fs/vfs-admin@1.0/root`, followed by the namespace object as `fs/vfs@1.0/root`.
 
-The public client mask is `CAP_CALL | CAP_READ | CAP_WRITE | CAP_MANAGE`. Mount management is therefore available to every process that acquires the ordinary registry service. There is no separate privileged mount-control object.
+The namespace client mask is `CAP_CALL | CAP_READ | CAP_WRITE | CAP_DELEGATE`. The separate administration service carries `CAP_CALL | CAP_MANAGE | CAP_DELEGATE`, init acquires it from the registry for mount operations. Registry access to administration is not yet restricted.
 
 ## In-memory state
 

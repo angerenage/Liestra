@@ -1,4 +1,4 @@
 #pragma once
 
-/* Advertise the global VFS service and serve namespace calls. */
+/* Advertise the global VFS services and serve their calls. */
 int vfs_server_run(void);

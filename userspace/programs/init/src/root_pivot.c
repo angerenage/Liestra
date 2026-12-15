@@ -8,6 +8,7 @@
 #include <system/capability.h>
 #include <runtime/filesystem.h>
 #include <runtime/vfs.h>
+#include <runtime/vfs_admin.h>
 
 #define BOOTFS_SERVICE_NAME "boot"
 #define FILESYSTEM_PROTOCOL_VERSION_MAJOR 1u
