@@ -1,7 +1,7 @@
 format_version: 1
 
-include:
-  - /boot/boot_identities.yaml
+includes:
+  - boot/boot_identities.yaml
 
 users: []
 

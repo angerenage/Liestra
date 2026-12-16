@@ -481,6 +481,25 @@ Test(identity_manager, reload_dependencies_preserve_existing_grants) {
 	identity_manager_destroy(&manager);
 }
 
+Test(identity_manager, system_configuration_includes_boot_identities_and_keeps_grants) {
+	init(initial);
+	cap_id_t source = context(10u), target = context(20u);
+	bind_user(source, 1000u);
+	bind_group(target, 50u);
+	cap_id_t elevated = acquire(source, IDENTITY_OP_ELEVATE, 50u);
+	cr_assert(live(elevated));
+	dependency_configuration = initial;
+	const char system[] = "format_version: 1\nincludes: [extra.yaml]\n"
+						  "users: [{uid: 1001, name: bob, primary_gid: 10, home: /home/bob}]\n"
+						  "groups: []\n" RETIRED;
+	cr_assert_eq(reload(system), SYSCALL_STATUS_OK);
+	cr_assert_not_null(identity_policy_user(manager.policy, 1000u));
+	cr_assert_not_null(identity_policy_user(manager.policy, 1001u));
+	cr_assert(live(elevated));
+	cr_assert(live(acquire(source, IDENTITY_OP_ELEVATE, 50u)));
+	identity_manager_destroy(&manager);
+}
+
 Test(identity_manager, invalid_dependencies_leave_policy_and_grants_untouched) {
 	init(initial);
 	cap_id_t source = context(10u), target = context(20u);

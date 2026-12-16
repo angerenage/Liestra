@@ -46,6 +46,8 @@ Root replacement, the non-atomic namespace gap, grant consumption, and rollback 
 
 ## Driver catalog transition
 
+After the configured root has replaced bootfs and all configured mounts are ready, init reloads the system identity configuration before starting installed services. The system configuration includes the boot identities so their associations and valid grants survive.
+
 After every configured mount is ready, init acquires device-manager control and requests catalog replacement from `/etc/drivers.yaml`. The device manager validates and commits the catalog. Only then does init start installed input and interactive programs.
 
 If VFS restarts, init clears configured mount state and catalog activation, remounts bootfs as root, rebuilds configured mounts, and requests catalog activation again. If only the device manager restarts, mounted filesystems remain recorded but catalog activation is repeated.

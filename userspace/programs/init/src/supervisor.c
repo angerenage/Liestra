@@ -30,6 +30,7 @@
 
 #include "configuration.h"
 #include "device_manager.h"
+#include "identity.h"
 #include "launcher.h"
 #include "root_pivot.h"
 #include "supervisor_policy.h"
@@ -878,6 +879,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 	bool bootfs_started = false;
 	bool configuration_loaded = false;
 	bool configured_mounts_ready = false;
+	bool system_identities_loaded = false;
 	struct configured_mount_binding configured_mounts[INIT_CONFIGURATION_MAX_MOUNTS] = {0};
 	bool device_manager_started = false;
 	bool driver_catalog_updated = false;
@@ -1130,7 +1132,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			continue;
 		}
 		/* time.elf lives on the configured root, not the pre-pivot bootfs namespace. */
-		if (configured_mounts_ready && loader_started &&
+		if (configured_mounts_ready && (bootfs_at_root || system_identities_loaded) && loader_started &&
 				processes[SUPERVISED_TIME].state == SUPERVISED_PROCESS_STOPPED) {
 			cap_id_t process_cap = CAP_ID_INVALID;
 			process_begin_launch(&processes[SUPERVISED_TIME]);
@@ -1256,6 +1258,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			if (health == CONFIGURED_MOUNT_HEALTH_FAILED) return 1;
 			if (health == CONFIGURED_MOUNT_HEALTH_CHANGED) {
 				configured_mounts_ready = false;
+				system_identities_loaded = false;
 				driver_catalog_updated = false;
 			}
 		}
@@ -1268,7 +1271,17 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				continue;
 			}
 		}
-		if (configured_mounts_ready && !driver_catalog_updated) {
+		if (configured_mounts_ready && !bootfs_at_root && !system_identities_loaded &&
+				processes[SUPERVISED_IDENTITY_MANAGER].state == SUPERVISED_PROCESS_RUNNING) {
+			syscall_status_t reload = init_reload_system_identities(init->identity_admin_cap);
+			if (reload != SYSCALL_STATUS_OK) {
+				printf("init: failed to load system identities: %u\n", (unsigned)reload);
+				return 1;
+			}
+			system_identities_loaded = true;
+			continue;
+		}
+		if (configured_mounts_ready && (bootfs_at_root || system_identities_loaded) && !driver_catalog_updated) {
 			enum driver_catalog_readiness readiness = update_driver_catalog();
 			if (readiness == DRIVER_CATALOG_FAILED) return 1;
 			if (readiness == DRIVER_CATALOG_READY) {
@@ -1376,6 +1389,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			terminate_process_dependents(processes, event.process);
 			switch (event.process) {
 			case SUPERVISED_REGISTRY:
+				system_identities_loaded = false;
 				(void)registry_set_capability(CAP_ID_INVALID);
 				(void)registry_set_publication_capability(CAP_ID_INVALID);
 				init->registry_cap = CAP_ID_INVALID;
@@ -1413,6 +1427,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				registry_watches_ready = false;
 				break;
 			case SUPERVISED_VFS:
+				system_identities_loaded = false;
 				bootfs_watch_ready = false;
 				if (init->vfs_identity_request != CAP_ID_INVALID) (void)signal_destroy(init->vfs_identity_request);
 				if (init->vfs_identity_reply != CAP_ID_INVALID) (void)signal_destroy(init->vfs_identity_reply);
@@ -1459,6 +1474,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				driver_catalog_updated = false;
 				break;
 			case SUPERVISED_IDENTITY_MANAGER:
+				system_identities_loaded = false;
 				reset_identity_manager(init);
 				break;
 			case SUPERVISED_SHELL:
