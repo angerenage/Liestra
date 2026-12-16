@@ -17,7 +17,7 @@ identity_manager_elf = executable('identity_manager.elf',
 	sources : files('src/main.c', 'src/server.c', 'src/policy.c', 'src/configuration.c', 'src/configuration_file.c'),
 	c_args : userspace_c_args,
 	include_directories : userspace_inc,
-	dependencies : [context_manager_dep, vfs_dep, userspace_yaml_dep, registry_publication_dep],
+	dependencies : [context_manager_dep, userspace_yaml_dep, registry_publication_dep],
 	link_whole : userspace_crt,
 	link_with : userspace_link_libs,
 	link_args : userspace_link_args,
@@ -29,6 +29,13 @@ userspace_programs += identity_manager_elf
 
 if get_option('tests')
 	hosted_test_suites += [{
+		'name': 'identity_manager_client',
+		'sources': files('test/client.c', 'lib/identity_manager.c'),
+		'include_directories': [include_directories('../../include'), identity_manager_include],
+		'link_target': 'base',
+		'suites': ['unit', 'userspace'],
+	},
+	{
 		'name': 'identity_manager',
 		'sources': files('test/identity.c', 'src/policy.c', 'src/configuration.c', 'src/server.c'),
 		'include_directories': [include_directories('../../include', 'src'), context_manager_include],

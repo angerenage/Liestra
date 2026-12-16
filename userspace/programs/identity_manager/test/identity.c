@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,7 +20,6 @@
 #define ENVIRONMENT 5u
 #define SELF 1u
 #define PROVIDER 2u
-#define DIRECTORY 3u
 
 /* Mock of lifetime edges, including cross-object descendants and reparenting.
  * The kernel's conditional-revocation race and teardown tests are separate. */
@@ -159,9 +159,21 @@ syscall_status_t channel_reply(cap_call_id_t call, const void* data, size_t size
 	return reject_reply ? SYSCALL_STATUS_FAILED : SYSCALL_STATUS_OK;
 }
 
-syscall_status_t identity_configuration_load(cap_id_t directory, struct identity_policy** out) {
-	cr_assert_eq(directory, DIRECTORY);
-	return identity_configuration_parse((const uint8_t*)disk_configuration, strlen(disk_configuration), out);
+static const char* dependency_configuration;
+static const char* nested_configuration;
+
+syscall_status_t identity_configuration_read_file(const char* path, uint8_t** data, size_t* size) {
+	const char* yaml = (strcmp(path, "identities.yaml") == 0 || strcmp(path, "alternate.yaml") == 0)
+	                           ? disk_configuration
+	                   : strcmp(path, "extra.yaml") == 0  ? dependency_configuration
+	                   : strcmp(path, "nested.yaml") == 0 ? nested_configuration
+	                                                      : NULL;
+	if (yaml == NULL) return SYSCALL_STATUS_UNAVAILABLE;
+	*size = strlen(yaml);
+	*data = malloc(*size);
+	cr_assert_not_null(*data);
+	memcpy(*data, yaml, *size);
+	return SYSCALL_STATUS_OK;
 }
 
 #define USERS "users: [{uid: 1000, name: alice, primary_gid: 10, home: /home/alice, groups: [20, 60]}]\n"
@@ -192,7 +204,6 @@ static void init(const char* yaml) {
 						 PROVIDER,
 						 CM_PID,
 						 ENVIRONMENT,
-						 DIRECTORY,
 						 parse(yaml),
 						 CALLER,
 						 &public_cap,
@@ -268,7 +279,7 @@ static cap_id_t acquire(cap_id_t source, uint32_t op, identity_gid_t gid) {
 
 static syscall_status_t reload(const char* yaml) {
 	disk_configuration = yaml;
-	const struct identity_request_header req = {.op = IDENTITY_OP_RELOAD};
+	const struct identity_reload_request req = {.header = {.op = IDENTITY_OP_RELOAD}, .path = "identities.yaml"};
 	invoke(admin_cap, &req, sizeof(req), 0u);
 	return response_status;
 }
@@ -307,6 +318,17 @@ Test(identity_policy, rejects_cycles_duplicate_keys_and_missing_references) {
 				identity_configuration_parse((const uint8_t*)invalid[i], strlen(invalid[i]), &p), SYSCALL_STATUS_OK);
 		cr_assert_null(p);
 	}
+}
+
+Test(identity_manager, initial_empty_policy_loads_on_reload) {
+	const char empty[] = "format_version: 1\nusers: []\ngroups: []\n" RETIRED;
+	init(empty);
+	cr_assert_eq(manager.policy->user_count, 0u);
+	cr_assert_eq(manager.policy->group_count, 0u);
+	cr_assert_eq(reload(initial), SYSCALL_STATUS_OK);
+	cr_assert_not_null(identity_policy_user(manager.policy, 1000u));
+	cr_assert_not_null(identity_policy_group(manager.policy, 50u));
+	identity_manager_destroy(&manager);
 }
 
 Test(identity_manager, group_association_is_unique_and_requires_binder) {
@@ -432,6 +454,74 @@ Test(identity_manager, failed_reply_retracts_and_bad_reload_preserves_grants) {
 	cr_assert(!live(a));
 }
 
+Test(identity_manager, reload_dependencies_preserve_existing_grants) {
+	init(initial);
+	cap_id_t source = context(10u), target = context(20u);
+	bind_user(source, 1000u);
+	bind_group(target, 50u);
+	cap_id_t elevated = acquire(source, IDENTITY_OP_ELEVATE, 50u);
+	cr_assert(live(elevated));
+	dependency_configuration =
+			"format_version: 1\nusers: [{uid: 1001, name: bob, primary_gid: 10, home: /home/bob, groups: [80]}]\n"
+			"groups: [{gid: 80, name: extra, member_of: [50]}]\nincludes: [nested.yaml]\n" RETIRED;
+	nested_configuration = "format_version: 1\nusers: []\ngroups: [{gid: 90, name: nested}]\n" RETIRED;
+	char combined[sizeof(initial) + 32u];
+	snprintf(combined, sizeof(combined), "%s\nincludes: [extra.yaml]\n", initial);
+	cr_assert_eq(reload(combined), SYSCALL_STATUS_OK);
+	cr_assert_not_null(identity_policy_user(manager.policy, 1000u));
+	cr_assert_not_null(identity_policy_user(manager.policy, 1001u));
+	cr_assert_not_null(identity_policy_group(manager.policy, 90u));
+	struct identity_path path;
+	cr_assert(identity_policy_find_path(manager.policy, 1001u, IDENTITY_ID_INVALID, 50u, false, &path));
+	cr_assert(live(elevated));
+	cr_assert_eq(reload(initial), SYSCALL_STATUS_OK);
+	cr_assert_null(identity_policy_user(manager.policy, 1001u));
+	cr_assert_null(identity_policy_group(manager.policy, 90u));
+	cr_assert(live(elevated));
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, invalid_dependencies_leave_policy_and_grants_untouched) {
+	init(initial);
+	cap_id_t source = context(10u), target = context(20u);
+	bind_user(source, 1000u);
+	bind_group(target, 50u);
+	cap_id_t elevated = acquire(source, IDENTITY_OP_ELEVATE, 50u);
+	char combined[sizeof(initial) + 32u];
+	snprintf(combined, sizeof(combined), "%s\nincludes: [extra.yaml]\n", initial);
+	dependency_configuration = "format_version: 1\nusers: []\ngroups: []\nincludes: [identities.yaml]\n" RETIRED;
+	cr_assert_eq(reload(combined), SYSCALL_STATUS_BAD_ARGUMENT);
+	dependency_configuration = "format_version: 1\nusers: []\ngroups: []\nincludes: [missing.yaml]\n" RETIRED;
+	cr_assert_eq(reload(combined), SYSCALL_STATUS_UNAVAILABLE);
+	dependency_configuration = "format_version: 1\nusers: []\ngroups: [{gid: 10, name: duplicate}]\n" RETIRED;
+	cr_assert_eq(reload(combined), SYSCALL_STATUS_BAD_ARGUMENT);
+	dependency_configuration = "format_version: 1\nusers: []\ngroups: []\nincludes: [../escape]\n" RETIRED;
+	cr_assert_eq(reload(combined), SYSCALL_STATUS_BAD_ARGUMENT);
+	cr_assert_eq(manager.revision, 1u);
+	cr_assert(live(elevated));
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, reload_uses_requested_path_and_rejects_malformed_requests) {
+	init(initial);
+	disk_configuration = initial;
+	struct identity_reload_request req = {.header = {.op = IDENTITY_OP_RELOAD}, .path = "alternate.yaml"};
+	invoke(admin_cap, &req, sizeof(req), 0u);
+	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
+	cr_assert_eq(manager.revision, 2u);
+	strcpy(req.path, "../identities.yaml");
+	invoke(admin_cap, &req, sizeof(req), 0u);
+	cr_assert_eq(response_status, SYSCALL_STATUS_BAD_ARGUMENT);
+	memset(req.path, 'a', sizeof(req.path));
+	invoke(admin_cap, &req, sizeof(req), 0u);
+	cr_assert_eq(response_status, SYSCALL_STATUS_BAD_ARGUMENT);
+	strcpy(req.path, "alternate.yaml");
+	invoke(public_cap, &req, sizeof(req), 0u);
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	cr_assert_eq(manager.revision, 2u);
+	identity_manager_destroy(&manager);
+}
+
 Test(identity_manager, removing_group_clears_binding_and_revokes_its_paths) {
 	init(initial);
 	cap_id_t source = context(10u), target = context(20u);
@@ -444,13 +534,15 @@ Test(identity_manager, removing_group_clears_binding_and_revokes_its_paths) {
 	const char removed[] =
 			"format_version: 1\n" USERS GROUPS_PREFIX "  - {gid: 30, name: operators, contains: [40]}\n"
 			"  - {gid: 40, name: virtual}\n  - {gid: 60, name: alternate}\n  - {gid: 70, name: network}\n"
-			"retired_uids: []\nretired_gids: [50]\n";
+			"retired_uids: []\nretired_gids: []\n";
 	cr_assert_eq(reload(removed), SYSCALL_STATUS_OK);
 	cr_assert(!live(elevated));
 	cr_assert(!live(resource));
 	cr_assert(live(target));
 	cr_assert_eq(acquire(source, IDENTITY_OP_ELEVATE, 50u), CAP_ID_INVALID);
-	cr_assert_eq(reload(initial), SYSCALL_STATUS_BAD_ARGUMENT);
+	cr_assert_eq(reload(initial), SYSCALL_STATUS_OK);
+	cr_assert_not_null(identity_policy_group(manager.policy, 50u));
+	cr_assert(!live(elevated));
 	identity_manager_destroy(&manager);
 }
 

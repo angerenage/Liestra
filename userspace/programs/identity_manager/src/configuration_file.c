@@ -1,48 +1,42 @@
+#include <stdio.h>
 #include <stdlib.h>
-
-#include <system/capability.h>
-#include <runtime/vfs.h>
+#include <string.h>
 
 #include "configuration.h"
 
-static bool succeeded(struct filesystem_call_result result) {
-	return result.transport_status == SYSCALL_STATUS_OK && result.status == FILESYSTEM_STATUS_OK;
-}
-
-syscall_status_t identity_configuration_load(cap_id_t directory, struct identity_policy** out) {
-	if (out == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
-	*out = NULL;
-
-	static const char name[] = "identities.yaml";
-	struct filesystem_node_handle node = {0};
-	if (!succeeded(vfs_directory_open(directory, name, sizeof(name) - 1u, CAP_READ, &node)))
-		return SYSCALL_STATUS_UNAVAILABLE;
+syscall_status_t identity_configuration_read_file(const char* name, uint8_t** out, size_t* out_size) {
+	char path[IDENTITY_CONFIG_PATH_MAX + 2u] = "/";
+	memcpy(path + 1u, name, strlen(name) + 1u);
+	FILE* file = fopen(path, "rb");
+	if (file == NULL) return SYSCALL_STATUS_UNAVAILABLE;
 
 	syscall_status_t status = SYSCALL_STATUS_BAD_ARGUMENT;
 	uint8_t* data = NULL;
-	if (node.info.type != FILESYSTEM_NODE_FILE || node.info.size == 0u || node.info.size > IDENTITY_CONFIG_MAX_SIZE)
-		goto done;
 
-	size_t size = (size_t)node.info.size;
-	data = malloc(size);
+	if (fseek(file, 0l, SEEK_END) != 0) goto done;
+
+	long length = ftell(file);
+	if (length <= 0l || (unsigned long)length > IDENTITY_CONFIG_MAX_SIZE || fseek(file, 0l, SEEK_SET) != 0) goto done;
+
+	data = malloc((size_t)length);
 	status = SYSCALL_STATUS_FAILED;
-	if (data == NULL) goto done;
+	if (data == NULL || fread(data, 1u, (size_t)length, file) != (size_t)length || ferror(file)) goto done;
 
-	for (size_t offset = 0u; offset < size;) {
-		size_t read = 0u;
-		if (!succeeded(filesystem_file_read(node.capability, offset, data + offset, size - offset, &read)) ||
-				read == 0u || read > size - offset)
-			goto done;
-		offset += read;
-	}
+	/* Reject a file that changed size during the read. */
+	if (fseek(file, 0l, SEEK_END) != 0 || ftell(file) != length) goto done;
 
-	/* Admin writes via atomic rename. Reject a file that changed size during read. */
-	struct filesystem_node_info info;
-	if (!succeeded(filesystem_file_info(node.capability, &info)) || info.size != size) goto done;
-	status = identity_configuration_parse(data, size, out);
+	*out = data;
+	*out_size = (size_t)length;
+	data = NULL;
+	status = SYSCALL_STATUS_OK;
 
 done:
 	free(data);
-	(void)cap_drop(node.capability);
+	if (fclose(file) != 0 && status == SYSCALL_STATUS_OK) {
+		free(*out);
+		*out = NULL;
+		*out_size = 0u;
+		status = SYSCALL_STATUS_FAILED;
+	}
 	return status;
 }

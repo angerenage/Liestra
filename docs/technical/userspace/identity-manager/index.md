@@ -11,6 +11,9 @@ Each manager is provisioned for one environment. Numeric IDs are local to that m
 ```yaml
 format_version: 1
 
+includes: 
+  - identities/local.yaml
+
 users:
   - uid: 1000
     name: alice
@@ -43,9 +46,13 @@ retired_gids: []
 
 A primary group is a direct membership, `groups` are the supplementary direct memberships. A `member_of` edge grants ordinary membership transitively. A `contains` edge permits elevation, but does not confer ordinary membership. Elevation may traverse both edge types, including groups with no associated context. Virtual groups need no separate representation. Cycles, including mixed-edge cycles, missing references, duplicate identities or edges, unknown fields and multiple YAML documents are rejected.
 
-Names are labels, IDs survive renames. Deleted IDs must be added to the corresponding retirement array. Reload rejects reuse or removal of tombstones. Preserving the persistent tombstones across reboots is the administrator's responsibility, the server cannot detect rollback of the entire disk state. The current bounds are 256 users, 256 groups, 2048 supplemental memberships, 2048 relations, 4096 retired IDs of each kind and 1 MiB of YAML.
+Names are labels, IDs survive renames. Removing an identity does not retire its ID, to permanently prevent reuse, add it to `retired_uids` or `retired_gids`. Reload rejects removal or reuse of explicitly retired IDs. Maintaining these tombstones across reboots is the administrator's responsibility. The server cannot detect rollback of the entire disk state. The bounds are 256 users, 256 groups, 2048 supplemental memberships, 2048 relations, 4096 retired IDs of each kind, 1 MiB per file and 64 distinct files per configuration.
 
-`RELOAD` accepts no path or data. The manager reopens the fixed relative path `identities.yaml` through its trusted VFS `/etc` directory grant, parses and validates a replacement snapshot, revokes invalid paths, then installs it. Invalid input leaves the previous policy active. Administrators should replace the configuration file atomically, rather than edit it in place during reload. The preauthorized directory must remain usable without calling back into the Identity Manager when VFS permission enforcement is introduced. At present the VFS does not call it. If that changes, a non-reentrant acquisition path or a worker must be provided before connecting those components.
+`RELOAD` takes a path relative to the VFS root. Each file can contain an optional `includes` sequence of paths, also relative to that root. Paths must be normalized, with no empty, `.` or `..` components, and at most 255 bytes. Included files use the same format as the main file, including the version and the four identity and retirement sequences. Dependencies are traversed recursively; shared files are read once and cycles are rejected. References may cross file boundaries, and all records together must form a valid policy.
+
+The manager reads and validates the entire graph before installing it. A missing or invalid file leaves the active policy and grants unchanged. Identities with the same numeric IDs retain their context associations. Grants remain valid when their authorization paths still exist, removing an identity or changing relationships can revoke affected grants. Files are read individually, so administrators must coordinate updates if a consistent set of multiple files is needed.
+
+Administrators should replace the configuration file atomically, rather than edit it in place during reload. The VFS service must remain usable without calling back into the Identity Manager when VFS permission enforcement is introduced. At present the VFS does not call it. If that changes, a non-reentrant acquisition path or a worker must be provided before connecting those components.
 
 ## Authorities and associations
 
@@ -74,7 +81,7 @@ All calls require CAP_CALL. Catalogue queries additionally require CAP_READ. The
 | SET_GROUP | Bind or clear a GID, BINDER + CAP_WRITE |
 | AUTHORIZE | Obtain opaque derivation grant for a UID or ordinary group |
 | ELEVATE | Obtain context associated with a GID |
-| RELOAD | Reload persistent catalogue, ADMIN + CAP_WRITE |
+| RELOAD | Load a catalogue and its dependencies from a path, ADMIN + CAP_WRITE |
 
 ## Opaque authorization anchors
 

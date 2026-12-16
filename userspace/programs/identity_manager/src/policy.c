@@ -128,15 +128,6 @@ bool identity_policy_replacement_valid(const struct identity_policy* old, const 
 	for (size_t i = 0u; i < old->retired_group_count; i++)
 		if (!id_in(next->retired_groups, next->retired_group_count, old->retired_groups[i])) return false;
 
-	for (size_t i = 0u; i < old->user_count; i++)
-		if (!identity_policy_user(next, old->users[i].uid) &&
-				!id_in(next->retired_users, next->retired_user_count, old->users[i].uid))
-			return false;
-	for (size_t i = 0u; i < old->group_count; i++)
-		if (!identity_policy_group(next, old->groups[i].gid) &&
-				!id_in(next->retired_groups, next->retired_group_count, old->groups[i].gid))
-			return false;
-
 	return true;
 }
 

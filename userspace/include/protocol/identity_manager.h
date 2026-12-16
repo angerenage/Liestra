@@ -20,6 +20,7 @@ typedef uint32_t identity_gid_t;
 #define IDENTITY_ID_INVALID UINT32_MAX
 #define IDENTITY_NAME_MAX 63u
 #define IDENTITY_HOME_MAX 255u
+#define IDENTITY_CONFIG_PATH_MAX 255u
 #define IDENTITY_CONFIG_MAX_SIZE (1024u * 1024u)
 #define IDENTITY_PUBLIC_OBJECT_ID 1u
 #define IDENTITY_ADMIN_OBJECT_ID 2u
@@ -56,6 +57,12 @@ enum identity_relation_kind {
 
 struct identity_request_header {
 	uint32_t op;
+};
+
+/* The path is relative to the VFS root. */
+struct identity_reload_request {
+	struct identity_request_header header;
+	char path[IDENTITY_CONFIG_PATH_MAX + 1u];
 };
 
 struct identity_cap_response {
@@ -157,12 +164,10 @@ struct identity_elevate_request {
 };
 
 /* Bootstrap only: init PID and Context Manager PID are argv[0..1].
- * Ready payload: public, admin, binder, environment ID. The configuration
- * directory is a trusted VFS directory for /etc, not a mutable file handle. */
+ * Ready payload: public, admin, binder, environment ID. */
 enum identity_startup_capability {
 	IDENTITY_STARTUP_CONTEXT_PROVIDER = 0u,
 	IDENTITY_STARTUP_ENVIRONMENT,
-	IDENTITY_STARTUP_CONFIGURATION_DIRECTORY,
 	IDENTITY_STARTUP_READY,
 	IDENTITY_STARTUP_CAPABILITY_COUNT,
 };

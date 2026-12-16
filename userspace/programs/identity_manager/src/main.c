@@ -8,7 +8,6 @@
 #include <runtime/context_manager.h>
 #include <runtime/registry_publication.h>
 
-#include "configuration.h"
 #include "server.h"
 
 static bool advertise_public(struct identity_manager* manager) {
@@ -57,7 +56,6 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	struct self_info self = {0};
 	cap_id_t provider = capv[IDENTITY_STARTUP_CONTEXT_PROVIDER];
 	cap_id_t environment = capv[IDENTITY_STARTUP_ENVIRONMENT];
-	cap_id_t directory = capv[IDENTITY_STARTUP_CONFIGURATION_DIRECTORY];
 	cap_id_t ready = capv[IDENTITY_STARTUP_READY];
 	cap_id_t activity = CAP_ID_INVALID, public_cap, admin_cap, binder_cap;
 	channel_id_t endpoint = CHANNEL_ID_INVALID;
@@ -77,7 +75,8 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 			!valid || environment_get_info(environment, &info) != SYSCALL_STATUS_OK ||
 			info.id == ENVIRONMENT_ID_INVALID)
 		goto done;
-	if (identity_configuration_load(directory, &policy) != SYSCALL_STATUS_OK) goto done;
+	policy = calloc(1u, sizeof(*policy));
+	if (policy == NULL) goto done;
 
 	(void)cap_drop(environment);
 	environment = CAP_ID_INVALID;
@@ -90,7 +89,6 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 				provider,
 				provider_pid,
 				info.id,
-				directory,
 				policy,
 				bootstrap,
 				&public_cap,
@@ -98,7 +96,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 				&binder_cap) != SYSCALL_STATUS_OK)
 		goto done;
 	policy = NULL;
-	self.self_cap = provider = directory = CAP_ID_INVALID;
+	self.self_cap = provider = CAP_ID_INVALID;
 	if (!advertise_public(&manager)) goto done;
 
 	struct signal_send_response response;
@@ -132,7 +130,6 @@ done:
 	if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
 	if (provider != CAP_ID_INVALID) (void)cap_drop(provider);
 	if (environment != CAP_ID_INVALID) (void)cap_drop(environment);
-	if (directory != CAP_ID_INVALID) (void)cap_drop(directory);
 	if (ready != CAP_ID_INVALID) {
 		struct signal_send_response failure;
 		(void)signal_send(ready,

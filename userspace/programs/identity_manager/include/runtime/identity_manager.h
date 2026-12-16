@@ -56,5 +56,5 @@ syscall_status_t identity_authorize(
 syscall_status_t identity_elevate(
 		cap_id_t manager, cap_id_t source, identity_gid_t gid, cap_rights_t rights, cap_id_t* out);
 
-/* Reloads the policy from the manager's trusted configuration directory. */
-syscall_status_t identity_reload(cap_id_t admin);
+/* Reloads the identities from a configuration file. */
+syscall_status_t identity_reload(cap_id_t admin, const char* path);

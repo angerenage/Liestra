@@ -207,6 +207,16 @@ syscall_status_t identity_elevate(cap_id_t m, cap_id_t source, identity_gid_t gi
 	return result_grant(status, &response, out);
 }
 
-syscall_status_t identity_reload(cap_id_t admin) {
-	return header_call(admin, IDENTITY_OP_RELOAD, NULL, 0u);
+syscall_status_t identity_reload(cap_id_t admin, const char* path) {
+	if (path == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
+
+	const char* end = memchr(path, '\0', IDENTITY_CONFIG_PATH_MAX + 1u);
+	if (end == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
+
+	size_t length = (size_t)(end - path);
+	if (length == 0u || length > IDENTITY_CONFIG_PATH_MAX) return SYSCALL_STATUS_BAD_ARGUMENT;
+
+	struct identity_reload_request req = {.header = {.op = IDENTITY_OP_RELOAD}};
+	memcpy(req.path, path, length);
+	return fixed_call(admin, &req, sizeof(req), NULL, 0u);
 }

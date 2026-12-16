@@ -4,6 +4,16 @@
 #include <string.h>
 #include <yaml.h>
 
+#define IDENTITY_CONFIG_MAX_FILES 64u
+
+struct configuration_state {
+	struct identity_policy* policy;
+	char paths[IDENTITY_CONFIG_MAX_FILES][IDENTITY_CONFIG_PATH_MAX + 1u];
+	bool active[IDENTITY_CONFIG_MAX_FILES];
+	size_t count;
+	syscall_status_t error;
+};
+
 static bool scalar_equal(const yaml_node_t* node, const char* text) {
 	return node != NULL && node->type == YAML_SCALAR_NODE && node->data.scalar.length == strlen(text) &&
 	       memcmp(node->data.scalar.value, text, node->data.scalar.length) == 0;
@@ -155,7 +165,42 @@ static bool parse_records(struct identity_policy* p, yaml_document_t* doc, const
 	return true;
 }
 
-static bool parse_document(struct identity_policy* p, yaml_document_t* doc) {
+bool identity_configuration_path_valid(const char* path) {
+	if (path == NULL) return false;
+
+	const char* end = memchr(path, '\0', IDENTITY_CONFIG_PATH_MAX + 1u);
+	if (end == NULL) return false;
+
+	size_t length = (size_t)(end - path);
+	if (length == 0u || length > IDENTITY_CONFIG_PATH_MAX || path[0] == '/' || path[length - 1u] == '/') return false;
+
+	const char* start = path;
+	for (const char* c = path;; c++) {
+		if (*c != '/' && *c != '\0') continue;
+
+		size_t part = (size_t)(c - start);
+		if (part == 0u || (part == 1u && start[0] == '.') || (part == 2u && start[0] == '.' && start[1] == '.'))
+			return false;
+		if (*c == '\0') return true;
+
+		start = c + 1;
+	}
+}
+
+static bool read_dependency(struct configuration_state* state, const char* path);
+
+static bool parse_includes(struct configuration_state* state, yaml_document_t* doc, const yaml_node_t* node) {
+	if (node == NULL || node->type != YAML_SEQUENCE_NODE) return false;
+	for (yaml_node_item_t* item = node->data.sequence.items.start; item != node->data.sequence.items.top; item++) {
+		char path[IDENTITY_CONFIG_PATH_MAX + 1u];
+		if (!scalar_string(yaml_document_get_node(doc, *item), path, sizeof(path)) || !read_dependency(state, path))
+			return false;
+	}
+	return true;
+}
+
+static bool parse_document(struct configuration_state* state, yaml_document_t* doc) {
+	struct identity_policy* p = state->policy;
 	yaml_node_t* root = yaml_document_get_root_node(doc);
 	if (root == NULL || root->type != YAML_MAPPING_NODE) return false;
 
@@ -186,6 +231,10 @@ static bool parse_document(struct identity_policy* p, yaml_document_t* doc) {
 			bit = 16u;
 			valid = sequence_ids(doc, value, p->retired_groups, IDENTITY_MAX_RETIRED, &p->retired_group_count);
 		}
+		else if (scalar_equal(key, "includes")) {
+			bit = 32u;
+			valid = parse_includes(state, doc, value);
+		}
 		else {
 			return false;
 		}
@@ -194,42 +243,98 @@ static bool parse_document(struct identity_policy* p, yaml_document_t* doc) {
 		seen |= bit;
 	}
 
-	return seen == 31u && identity_policy_valid(p);
+	return (seen & 31u) == 31u;
 }
 
-syscall_status_t identity_configuration_parse(const uint8_t* data, size_t size, struct identity_policy** out) {
-	if (out == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
-	*out = NULL;
-
-	if (data == NULL || size == 0u || size > IDENTITY_CONFIG_MAX_SIZE || memchr(data, '\0', size))
-		return SYSCALL_STATUS_BAD_ARGUMENT;
-
-	struct identity_policy* p = calloc(1u, sizeof(*p));
-	if (p == NULL) return SYSCALL_STATUS_FAILED;
+static bool parse_data(struct configuration_state* state, const uint8_t* data, size_t size) {
+	if (data == NULL || size == 0u || size > IDENTITY_CONFIG_MAX_SIZE || memchr(data, '\0', size)) return false;
 	yaml_parser_t parser;
 	yaml_document_t document;
 	if (!yaml_parser_initialize(&parser)) {
-		free(p);
-		return SYSCALL_STATUS_FAILED;
+		state->error = SYSCALL_STATUS_FAILED;
+		return false;
 	}
 
 	yaml_parser_set_input_string(&parser, data, size);
-	syscall_status_t status = SYSCALL_STATUS_BAD_ARGUMENT;
 
+	bool valid = false;
 	if (yaml_parser_load(&parser, &document)) {
-		bool valid = parse_document(p, &document);
+		valid = parse_document(state, &document);
 		yaml_document_delete(&document);
 		if (valid && yaml_parser_load(&parser, &document)) {
-			if (yaml_document_get_root_node(&document) == NULL && parser.stream_end_produced)
-				status = SYSCALL_STATUS_OK;
+			valid = yaml_document_get_root_node(&document) == NULL && parser.stream_end_produced;
 			yaml_document_delete(&document);
 		}
+		else {
+			valid = false;
+		}
 	}
-
-	if (parser.error == YAML_MEMORY_ERROR) status = SYSCALL_STATUS_FAILED;
+	if (parser.error == YAML_MEMORY_ERROR) state->error = SYSCALL_STATUS_FAILED;
 	yaml_parser_delete(&parser);
+	return valid;
+}
 
-	if (status == SYSCALL_STATUS_OK) *out = p;
-	else free(p);
+static bool read_dependency(struct configuration_state* state, const char* path) {
+	if (!identity_configuration_path_valid(path)) return false;
+
+	for (size_t i = 0u; i < state->count; i++)
+		if (strcmp(state->paths[i], path) == 0) return !state->active[i];
+
+	if (state->count == IDENTITY_CONFIG_MAX_FILES) return false;
+
+	size_t index = state->count++;
+	strcpy(state->paths[index], path);
+	state->active[index] = true;
+
+	uint8_t* data = NULL;
+	size_t size = 0u;
+	syscall_status_t status = identity_configuration_read_file(path, &data, &size);
+	bool valid = status == SYSCALL_STATUS_OK && parse_data(state, data, size);
+	if (status != SYSCALL_STATUS_OK) state->error = status;
+
+	free(data);
+	state->active[index] = false;
+	return valid;
+}
+
+static syscall_status_t begin(struct configuration_state** out, struct identity_policy** policy) {
+	if (policy == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
+	*policy = NULL;
+	struct configuration_state* state = calloc(1u, sizeof(*state));
+	if (state == NULL) return SYSCALL_STATUS_FAILED;
+	state->policy = calloc(1u, sizeof(*state->policy));
+	if (state->policy == NULL) {
+		free(state);
+		return SYSCALL_STATUS_FAILED;
+	}
+	state->error = SYSCALL_STATUS_BAD_ARGUMENT;
+	*out = state;
+	return SYSCALL_STATUS_OK;
+}
+
+static syscall_status_t finish(struct configuration_state* state, bool valid, struct identity_policy** out) {
+	syscall_status_t status = state->error;
+	if (valid && identity_policy_valid(state->policy)) {
+		*out = state->policy;
+		status = SYSCALL_STATUS_OK;
+	}
+	else {
+		free(state->policy);
+	}
+	free(state);
 	return status;
+}
+
+syscall_status_t identity_configuration_parse(const uint8_t* data, size_t size, struct identity_policy** out) {
+	struct configuration_state* state;
+	syscall_status_t status = begin(&state, out);
+	if (status != SYSCALL_STATUS_OK) return status;
+	return finish(state, parse_data(state, data, size), out);
+}
+
+syscall_status_t identity_configuration_load(const char* path, struct identity_policy** out) {
+	struct configuration_state* state;
+	syscall_status_t status = begin(&state, out);
+	if (status != SYSCALL_STATUS_OK) return status;
+	return finish(state, read_dependency(state, path), out);
 }

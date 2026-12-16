@@ -17,7 +17,6 @@ struct identity_manager {
 	process_id_t context_provider_pid;
 	cap_id_t self;
 	cap_id_t context_provider;
-	cap_id_t configuration_directory;
 	environment_id_t environment;
 	uint64_t next_object, revision;
 	struct identity_policy* policy;
@@ -30,8 +29,8 @@ struct identity_manager {
  * On success, takes ownership of policy and the supplied local grants. */
 syscall_status_t identity_manager_initialize(struct identity_manager* manager, channel_id_t endpoint, process_id_t pid,
 		cap_id_t self, cap_id_t provider, process_id_t provider_pid, environment_id_t environment,
-		cap_id_t configuration_directory, struct identity_policy* policy, process_id_t bootstrap, cap_id_t* public_cap,
-		cap_id_t* admin_cap, cap_id_t* binder_cap);
+		struct identity_policy* policy, process_id_t bootstrap, cap_id_t* public_cap, cap_id_t* admin_cap,
+		cap_id_t* binder_cap);
 
 /* Dispatches one validated capability request. */
 void identity_manager_dispatch(struct identity_manager* manager, const struct cap_request* call, const void* data);

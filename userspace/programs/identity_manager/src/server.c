@@ -376,11 +376,17 @@ done:
 	fail(call, status);
 }
 
-static void reload(struct identity_manager* m, const struct cap_request* call) {
-	if (!require(call, CAP_WRITE, sizeof(struct identity_request_header), 0u)) return;
+static void reload(struct identity_manager* m, const struct cap_request* call, const void* data) {
+	struct identity_reload_request req;
+	if (!require(call, CAP_WRITE, sizeof(req), 0u)) return;
+	memcpy(&req, data, sizeof(req));
+	if (!identity_configuration_path_valid(req.path)) {
+		fail(call, SYSCALL_STATUS_BAD_ARGUMENT);
+		return;
+	}
 
 	struct identity_policy* next = NULL;
-	syscall_status_t status = identity_configuration_load(m->configuration_directory, &next);
+	syscall_status_t status = identity_configuration_load(req.path, &next);
 	if (status == SYSCALL_STATUS_OK &&
 			(!identity_policy_replacement_valid(m->policy, next) || m->revision == UINT64_MAX))
 		status = SYSCALL_STATUS_BAD_ARGUMENT;
@@ -611,7 +617,7 @@ void identity_manager_dispatch(struct identity_manager* m, const struct cap_requ
 		authorize(m, call, data, header.op == IDENTITY_OP_ELEVATE);
 		return;
 	case IDENTITY_OP_RELOAD:
-		if (call->object_id == IDENTITY_ADMIN_OBJECT_ID) reload(m, call);
+		if (call->object_id == IDENTITY_ADMIN_OBJECT_ID) reload(m, call, data);
 		else fail(call, SYSCALL_STATUS_DENIED);
 		return;
 	default:
@@ -628,14 +634,13 @@ void identity_manager_handle_event(struct identity_manager* m, const struct chan
 
 syscall_status_t identity_manager_initialize(struct identity_manager* m, channel_id_t endpoint, process_id_t pid,
 		cap_id_t self, cap_id_t provider, process_id_t provider_pid, environment_id_t environment,
-		cap_id_t configuration_directory, struct identity_policy* policy, process_id_t bootstrap, cap_id_t* public_cap,
-		cap_id_t* admin_cap, cap_id_t* binder_cap) {
+		struct identity_policy* policy, process_id_t bootstrap, cap_id_t* public_cap, cap_id_t* admin_cap,
+		cap_id_t* binder_cap) {
 	if (m == NULL || endpoint == CHANNEL_ID_INVALID || pid == PROCESS_PID_INVALID || self == CAP_ID_INVALID ||
 			provider == CAP_ID_INVALID || provider_pid == PROCESS_PID_INVALID ||
-			environment == ENVIRONMENT_ID_INVALID || configuration_directory == CAP_ID_INVALID ||
-			bootstrap == PROCESS_PID_INVALID || public_cap == NULL || admin_cap == NULL || binder_cap == NULL ||
-			public_cap == admin_cap || public_cap == binder_cap || admin_cap == binder_cap ||
-			!identity_policy_valid(policy))
+			environment == ENVIRONMENT_ID_INVALID || bootstrap == PROCESS_PID_INVALID || public_cap == NULL ||
+			admin_cap == NULL || binder_cap == NULL || public_cap == admin_cap || public_cap == binder_cap ||
+			admin_cap == binder_cap || !identity_policy_valid(policy))
 		return SYSCALL_STATUS_BAD_ARGUMENT;
 
 	*public_cap = *admin_cap = *binder_cap = CAP_ID_INVALID;
@@ -646,7 +651,6 @@ syscall_status_t identity_manager_initialize(struct identity_manager* m, channel
 		.context_provider = provider,
 		.context_provider_pid = provider_pid,
 		.environment = environment,
-		.configuration_directory = configuration_directory,
 		.next_object = IDENTITY_BINDER_OBJECT_ID + 1u,
 		.revision = 1u,
 		.policy = policy
@@ -688,7 +692,6 @@ void identity_manager_destroy(struct identity_manager* m) {
 	(void)cap_unpublish(m->endpoint, IDENTITY_BINDER_OBJECT_ID);
 	free(m->policy);
 
-	(void)cap_drop(m->configuration_directory);
 	(void)cap_drop(m->context_provider);
 	(void)cap_drop(m->self);
 	*m = (struct identity_manager){0};
