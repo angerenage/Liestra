@@ -24,6 +24,7 @@ enum vfs_admin_op {
 	VFS_ADMIN_OP_UNMOUNT,
 	VFS_ADMIN_OP_REPLACE_ROOT,
 	VFS_ADMIN_OP_REPLACE_MOUNT,
+	VFS_ADMIN_OP_GET_MOUNT,
 };
 
 enum vfs_mount_flag {
@@ -36,6 +37,20 @@ struct vfs_mount_request {
 	uint32_t path_size;
 	uint32_t flags;
 	cap_id_t root_capability;
+	uint8_t path[];
+};
+
+/* Read one mount by index. The returned path is not NUL-terminated. */
+struct vfs_get_mount_request {
+	struct filesystem_request_header header;
+	uint64_t index;
+};
+
+struct vfs_get_mount_response {
+	struct filesystem_response_header header;
+	uint64_t total;
+	uint32_t path_size;
+	uint32_t flags;
 	uint8_t path[];
 };
 
@@ -59,6 +74,10 @@ struct vfs_replace_root_request {
  * reappear afterward. Existing node capabilities remain valid, and nested
  * mounts make their ancestor mount busy. A mounted directory reports
  * FILESYSTEM_NODE_MOUNT_POINT in its metadata.
+ *
+ * GET_MOUNT returns one target path and its effective flags, or an empty path
+ * when index is beyond the current total. Index order can change as mounts
+ * change; no snapshot is implied. It requires CAP_CALL | CAP_MANAGE.
  *
  * REPLACE_ROOT atomically replaces the sole root mount and installs a supplied
  * boot directory at /boot. Both capabilities must already target the VFS.

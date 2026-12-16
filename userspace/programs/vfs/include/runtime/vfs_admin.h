@@ -17,3 +17,7 @@ struct filesystem_call_result vfs_directory_unmount(cap_id_t vfs_cap, const void
 /* Atomically replace / and retain a delegated boot directory at /boot. */
 struct filesystem_call_result vfs_replace_root(
 		cap_id_t vfs_cap, cap_id_t root_cap, uint32_t root_flags, cap_id_t boot_cap);
+
+/* Read one mount target by index. An empty path denotes the end of the list. */
+struct filesystem_call_result vfs_get_mount(cap_id_t vfs_cap, uint64_t index, void* path, size_t capacity,
+		size_t* path_size, uint32_t* flags, uint64_t* total);

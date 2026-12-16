@@ -1168,11 +1168,41 @@ static bool dispatch_service(
 	}
 }
 
+static bool handle_get_mount(const struct cap_request* call, const void* data) {
+	struct vfs_get_mount_request request;
+	if (!request_has_rights(call, CAP_CALL | CAP_MANAGE)) return reply_transport(call, SYSCALL_STATUS_DENIED);
+	if (!copy_request(call, data, &request, sizeof(request)) || call->request_size != sizeof(request) ||
+			call->response_capacity < sizeof(struct vfs_get_mount_response))
+		return reply_transport(call, SYSCALL_STATUS_BAD_ARGUMENT);
+	uint64_t total = 0u;
+	const struct vfs_mount* selected = NULL;
+	for (const struct vfs_mount* mount = mounts; mount != NULL; mount = mount->next) {
+		if (total == request.index) selected = mount;
+		total++;
+	}
+	size_t size = sizeof(struct vfs_get_mount_response) + (selected == NULL ? 0u : selected->path_size);
+	if (size > call->response_capacity) return reply_transport(call, SYSCALL_STATUS_BAD_ARGUMENT);
+	struct vfs_get_mount_response* response = calloc(1u, size);
+	if (response == NULL) return reply_transport(call, SYSCALL_STATUS_FAILED);
+	response->header.status = FILESYSTEM_STATUS_OK;
+	response->total = total;
+	if (selected != NULL) {
+		response->path_size = (uint32_t)selected->path_size;
+		response->flags = selected->read_only ? VFS_MOUNT_READ_ONLY : 0u;
+		memcpy(response->path, selected->path, selected->path_size);
+	}
+	bool replied = reply_request(call->call_id, response, size, SYSCALL_STATUS_OK);
+	free(response);
+	return replied;
+}
+
 static bool dispatch_admin(
 		const struct cap_request* call, const void* data, const struct filesystem_request_header* header) {
 	switch (header->op) {
 	case VFS_ADMIN_OP_MOUNT:
 		return handle_mount(call, data);
+	case VFS_ADMIN_OP_GET_MOUNT:
+		return handle_get_mount(call, data);
 	case VFS_ADMIN_OP_UNMOUNT:
 		return handle_unmount(call, data);
 	case VFS_ADMIN_OP_REPLACE_ROOT:

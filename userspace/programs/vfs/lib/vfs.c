@@ -231,6 +231,42 @@ struct filesystem_call_result vfs_replace_root(
 	return call_result;
 }
 
+struct filesystem_call_result vfs_get_mount(cap_id_t cap, uint64_t index, void* path, size_t capacity,
+		size_t* path_size, uint32_t* flags, uint64_t* total) {
+	if (cap == CAP_ID_INVALID || path == NULL || path_size == NULL || flags == NULL || total == NULL ||
+			capacity > CAP_MAX_RESPONSE_SIZE - sizeof(struct vfs_get_mount_response))
+		return local_error();
+	*path_size = 0u;
+	*flags = 0u;
+	*total = 0u;
+	struct vfs_get_mount_response* response = malloc(sizeof(*response) + capacity);
+	if (response == NULL) return result(FILESYSTEM_STATUS_NONE, SYSCALL_STATUS_FAILED);
+	const struct vfs_get_mount_request request = {.header = {.op = VFS_ADMIN_OP_GET_MOUNT}, .index = index};
+	size_t response_size = 0u;
+	syscall_status_t status =
+			cap_call(cap, &request, sizeof(request), response, sizeof(*response) + capacity, &response_size);
+	struct filesystem_call_result call = result(FILESYSTEM_STATUS_NONE, status);
+	if (status == SYSCALL_STATUS_OK) {
+		if (response_size < sizeof(*response) || !response_header_valid(&response->header) ||
+				response->header.status != FILESYSTEM_STATUS_OK || response->path_size > capacity ||
+				response_size != sizeof(*response) + response->path_size ||
+				(response->flags & ~VFS_MOUNT_READ_ONLY) != 0u ||
+				(response->path_size == 0u ? index < response->total
+				                           : (index >= response->total ||
+													 !vfs_absolute_path_valid(response->path, response->path_size))))
+			call = failed_response();
+		else {
+			memcpy(path, response->path, response->path_size);
+			*path_size = response->path_size;
+			*flags = response->flags;
+			*total = response->total;
+			call = result(FILESYSTEM_STATUS_OK, SYSCALL_STATUS_OK);
+		}
+	}
+	free(response);
+	return call;
+}
+
 struct filesystem_call_result vfs_directory_info(cap_id_t directory_cap, struct filesystem_node_info* out_info) {
 	return filesystem_directory_info(directory_cap, out_info);
 }
