@@ -1007,6 +1007,12 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				(void)cap_drop(init->vfs_mount_context_cap);
 				init->vfs_mount_context_cap = CAP_ID_INVALID;
 			}
+			if (!vfs_started) {
+				if (init->vfs_identity_request != CAP_ID_INVALID) (void)signal_destroy(init->vfs_identity_request);
+				if (init->vfs_identity_reply != CAP_ID_INVALID) (void)signal_destroy(init->vfs_identity_reply);
+				init->vfs_identity_request = init->vfs_identity_reply = CAP_ID_INVALID;
+				init->vfs_pid = PROCESS_PID_INVALID;
+			}
 			continue;
 		}
 		if (!vfs_ready) {
@@ -1405,6 +1411,10 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				break;
 			case SUPERVISED_VFS:
 				bootfs_watch_ready = false;
+				if (init->vfs_identity_request != CAP_ID_INVALID) (void)signal_destroy(init->vfs_identity_request);
+				if (init->vfs_identity_reply != CAP_ID_INVALID) (void)signal_destroy(init->vfs_identity_reply);
+				init->vfs_identity_request = init->vfs_identity_reply = CAP_ID_INVALID;
+				init->vfs_pid = PROCESS_PID_INVALID;
 				if (init->vfs_mount_context_cap != CAP_ID_INVALID) (void)cap_drop(init->vfs_mount_context_cap);
 				init->vfs_mount_context_cap = CAP_ID_INVALID;
 				vfs_started = false;

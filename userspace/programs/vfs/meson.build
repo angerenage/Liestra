@@ -13,12 +13,12 @@ vfs_dep = declare_dependency(
 	link_with : vfs_client,
 )
 
-vfs_src = files('src/main.c', 'src/server.c', '../context_manager/lib/context_manager.c')
+vfs_src = files('src/main.c', 'src/server.c', 'src/identity.c', 'src/identity_bind.c', '../context_manager/lib/context_manager.c', '../identity_manager/lib/identity_manager.c')
 
 vfs_elf = executable('vfs.elf',
 	sources : vfs_src,
 	c_args : userspace_c_args,
-	include_directories : [userspace_inc, include_directories('../context_manager/include')],
+	include_directories : [userspace_inc, include_directories('../context_manager/include', '../identity_manager/include')],
 	dependencies : [vfs_dep, registry_publication_dep],
 	link_whole : userspace_crt,
 	link_with : userspace_link_libs,
@@ -28,3 +28,13 @@ vfs_elf = executable('vfs.elf',
 )
 
 userspace_programs += vfs_elf
+
+if get_option('tests')
+	hosted_test_suites += [{
+		'name': 'vfs_identity',
+		'sources': files('test/identity.c', 'src/identity_bind.c'),
+		'include_directories': [include_directories('../../include', 'src', '../identity_manager/include')],
+		'link_target': 'base',
+		'suites': ['unit', 'userspace'],
+	}]
+endif

@@ -54,6 +54,9 @@ void _start(const struct init_startup_info* startup) {
 	g_init.memory_allocator_cap = startup->memory_allocator_cap;
 	g_init.registry_cap = CAP_ID_INVALID;
 	g_init.vfs_mount_context_cap = CAP_ID_INVALID;
+	g_init.vfs_identity_request = CAP_ID_INVALID;
+	g_init.vfs_identity_reply = CAP_ID_INVALID;
+	g_init.vfs_pid = PROCESS_PID_INVALID;
 	g_init.argc = startup->argc;
 	g_init.argv_data = argv_data;
 	g_init.argv_size = startup->argv_size;

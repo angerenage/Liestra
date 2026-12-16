@@ -10,5 +10,8 @@ groups:
   - gid: 0
     name: root
 
+  - gid: 1
+    name: mount
+
 retired_uids: []
 retired_gids: []

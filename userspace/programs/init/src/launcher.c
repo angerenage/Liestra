@@ -739,15 +739,29 @@ static bool wait_ready(cap_id_t ready, process_id_t pid, struct signal_message* 
 	return false;
 }
 
+static bool wait_vfs_binding(
+		cap_id_t signal, process_id_t pid, cap_id_t binder, process_id_t manager, struct signal_message* message) {
+	for (size_t attempt = 0u; attempt <= 200u; attempt++) {
+		bool received = false;
+		if (signal_read(signal, message, &received) != SYSCALL_STATUS_OK) return false;
+		if (received && message->sender == pid && message->payload.args[0] == binder &&
+				message->payload.args[2] == manager)
+			return true;
+		if (attempt == 200u || sleep_ms(50u) != SYSCALL_STATUS_OK) return false;
+	}
+	return false;
+}
+
 bool bootstrap_launch_vfs(struct init_state* init, cap_id_t* out_process_cap) {
 	struct self_info self = {0};
 	struct process_info_response child;
 	struct signal_message message;
-	cap_id_t ready = CAP_ID_INVALID;
+	cap_id_t ready = CAP_ID_INVALID, request = CAP_ID_INVALID, reply = CAP_ID_INVALID;
 	char pid[32];
 	bool success = false;
 	if (init == NULL || out_process_cap == NULL || *out_process_cap != CAP_ID_INVALID ||
-			init->host_environment_cap == CAP_ID_INVALID || init->vfs_mount_context_cap != CAP_ID_INVALID)
+			init->host_environment_cap == CAP_ID_INVALID || init->vfs_mount_context_cap != CAP_ID_INVALID ||
+			init->vfs_identity_request != CAP_ID_INVALID || init->vfs_identity_reply != CAP_ID_INVALID)
 		return false;
 	if (process_self_info(&self) != SYSCALL_STATUS_OK) return false;
 	if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
@@ -757,11 +771,14 @@ bool bootstrap_launch_vfs(struct init_state* init, cap_id_t* out_process_cap) {
 	if (self.pid == PROCESS_PID_INVALID || snprintf(pid, sizeof(pid), "%llu", (unsigned long long)self.pid) <= 0 ||
 			signal_create(&ready) != SYSCALL_STATUS_OK)
 		return false;
+	if (signal_create(&request) != SYSCALL_STATUS_OK || signal_create(&reply) != SYSCALL_STATUS_OK) goto done;
 	const char* args[] = {pid};
 	const struct program_capability_argument caps[VFS_STARTUP_CAPABILITY_COUNT] = {
 		[VFS_STARTUP_ENVIRONMENT] =
 				{.capability = init->host_environment_cap, .rights = CAP_CALL | CAP_ALLOCATE | CAP_DERIVE},
 		[VFS_STARTUP_READY] = {.capability = ready, .rights = CAP_SIGNAL},
+		[VFS_STARTUP_IDENTITY_REQUEST] = {.capability = request, .rights = CAP_WAIT},
+		[VFS_STARTUP_IDENTITY_REPLY] = {.capability = reply, .rights = CAP_SIGNAL},
 	};
 	if (!bootstrap_launch(init, "vfs.elf", "VFS", 1u, args, VFS_STARTUP_CAPABILITY_COUNT, caps, out_process_cap))
 		goto done;
@@ -769,9 +786,15 @@ bool bootstrap_launch_vfs(struct init_state* init, cap_id_t* out_process_cap) {
 			!wait_ready(ready, child.pid, &message) || message.payload.args[0] == CAP_ID_INVALID)
 		goto done;
 	init->vfs_mount_context_cap = message.payload.args[0];
+	init->vfs_pid = child.pid;
+	init->vfs_identity_request = request;
+	init->vfs_identity_reply = reply;
+	request = reply = CAP_ID_INVALID;
 	success = true;
 done:
-	(void)signal_destroy(ready);
+	if (ready != CAP_ID_INVALID) (void)signal_destroy(ready);
+	if (request != CAP_ID_INVALID) (void)signal_destroy(request);
+	if (reply != CAP_ID_INVALID) (void)signal_destroy(reply);
 	return success;
 }
 
@@ -835,21 +858,35 @@ bool bootstrap_launch_identity_manager(struct init_state* init, cap_id_t* out_pr
 		(void)cap_drop(message.payload.args[2]);
 		goto done;
 	}
-	(void)cap_drop(message.payload.args[0]);
-	(void)cap_drop(message.payload.args[1]);
-	(void)cap_drop(message.payload.args[2]);
-	goto done;
-}
 
-init->identity_public_cap = message.payload.args[0];
-init->identity_admin_cap = message.payload.args[1];
-init->identity_binder_cap = message.payload.args[2];
-printf("init: identity manager ready for environment %llu\n", (unsigned long long)environment.id);
-success = true;
+	cap_id_t vfs_binder = CAP_ID_INVALID;
+	struct signal_send_response sent;
+	struct signal_message bound;
+	if (init->vfs_pid == PROCESS_PID_INVALID || init->vfs_identity_request == CAP_ID_INVALID ||
+			init->vfs_identity_reply == CAP_ID_INVALID ||
+			cap_delegate(message.payload.args[2], init->vfs_pid, IDENTITY_BINDER_RIGHTS, &vfs_binder) !=
+					SYSCALL_STATUS_OK ||
+			signal_send(init->vfs_identity_request, vfs_binder, child.pid, 0u, 0u, SIGNAL_SEND_FLAG_NONE, &sent) !=
+					SYSCALL_STATUS_OK ||
+			!wait_vfs_binding(init->vfs_identity_reply, init->vfs_pid, vfs_binder, child.pid, &bound) ||
+			bound.payload.args[1] != SYSCALL_STATUS_OK) {
+		if (vfs_binder != CAP_ID_INVALID) (void)cap_revoke(vfs_binder, 0u);
+		(void)cap_drop(message.payload.args[0]);
+		(void)cap_drop(message.payload.args[1]);
+		(void)cap_drop(message.payload.args[2]);
+		goto done;
+	}
 
-done : if (ready != CAP_ID_INVALID)(void) signal_destroy(ready);
-if (!success) printf("init: identity manager startup failed\n");
-return success;
+	init->identity_public_cap = message.payload.args[0];
+	init->identity_admin_cap = message.payload.args[1];
+	init->identity_binder_cap = message.payload.args[2];
+	printf("init: identity manager ready for environment %llu\n", (unsigned long long)environment.id);
+	success = true;
+
+done:
+	if (ready != CAP_ID_INVALID) (void)signal_destroy(ready);
+	if (!success) printf("init: identity manager startup failed\n");
+	return success;
 }
 
 bool installed_launch_terminal_session(const struct init_state* init, const char* file_name, const char* description,

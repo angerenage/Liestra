@@ -16,10 +16,14 @@
 #define VFS_PROTOCOL_NAME "vfs"
 #define VFS_SERVICE_NAME "root"
 
-/* Bootstrap: init PID in argv[0]; ready payload contains the VFS context grant. */
+/* Bootstrap: init PID in argv[0]; ready payload contains the VFS context grant.
+ * After identity configuration, init signals a delegated binder and manager PID;
+ * VFS replies with that binder ID, the bind status and manager PID. */
 enum vfs_startup_capability {
 	VFS_STARTUP_ENVIRONMENT = 0u,
 	VFS_STARTUP_READY,
+	VFS_STARTUP_IDENTITY_REQUEST,
+	VFS_STARTUP_IDENTITY_REPLY,
 	VFS_STARTUP_CAPABILITY_COUNT,
 };
 
