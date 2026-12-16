@@ -803,7 +803,7 @@ static bool service_name(struct fat32_server* server, cap_id_t device_cap) {
 	return true;
 }
 
-static bool advertise(struct fat32_server* server, cap_id_t device_cap) {
+static bool advertise(struct fat32_server* server, cap_id_t device_cap, cap_id_t mount_context) {
 	struct self_info self;
 	if (!service_name(server, device_cap) || process_self_info(&self) != SYSCALL_STATUS_OK ||
 			self.pid == PROCESS_PID_INVALID)
@@ -830,8 +830,8 @@ static bool advertise(struct fat32_server* server, cap_id_t device_cap) {
 	};
 	struct registry_service_selector named = selector;
 	(void)strlcpy(named.service, server->service, sizeof(named.service));
-	struct registry_call_result result =
-			registry_advertise(&named, FAT32_FILESYSTEM_VERSION_MINOR, server->root_cap, client_rights);
+	struct registry_call_result result = registry_advertise_in_context(
+			mount_context, &named, FAT32_FILESYSTEM_VERSION_MINOR, server->root_cap, client_rights);
 	return result.transport_status == SYSCALL_STATUS_OK && result.status == REGISTRY_STATUS_OK;
 }
 
@@ -843,7 +843,7 @@ static void handle_event(struct fat32_server* server, const struct channel_event
 	free(node);
 }
 
-enum fat32_result fat32_server_run(struct fat32_volume* volume, cap_id_t device_cap) {
+enum fat32_result fat32_server_run(struct fat32_volume* volume, cap_id_t device_cap, cap_id_t mount_context) {
 	struct fat32_server server = {
 		.volume = volume,
 		.endpoint = CHANNEL_ID_INVALID,
@@ -851,7 +851,7 @@ enum fat32_result fat32_server_run(struct fat32_volume* volume, cap_id_t device_
 		.root_cap = CAP_ID_INVALID,
 		.pid = PROCESS_PID_INVALID,
 	};
-	if (!advertise(&server, device_cap)) return FAT32_RESULT_ERROR;
+	if (!advertise(&server, device_cap, mount_context)) return FAT32_RESULT_ERROR;
 	printf("fat32: advertised %s/%s@%u.%u/%s\n",
 			FILESYSTEM_NAMESPACE,
 			FILESYSTEM_PROTOCOL_NAME,

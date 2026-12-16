@@ -9,6 +9,7 @@ users:
 groups:
   - gid: 0
     name: root
+    contains: [1]
 
   - gid: 1
     name: mount

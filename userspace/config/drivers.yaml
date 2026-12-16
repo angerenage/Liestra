@@ -43,6 +43,7 @@ drivers:
 
   fat32:
     executable: "/bin/fat32_driver.elf"
+    context_groups: [mount]
     compatible_ids:
       - "gpt:ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
       - "mbr:0b"

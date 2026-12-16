@@ -40,6 +40,8 @@ For removable USB media the service sends TEST UNIT READY before opening a root 
 
 After validation it replaces the probe buffer with an I/O buffer sized for up to 128 filesystem sectors, bounded by the provider's maximum transfer bytes, and allocates a one-sector FAT buffer. Volume reads and writes convert filesystem sector indices to byte offsets and call the shared byte-range helpers. Volume close releases all three block buffers before closing the session.
 
+Both FAT32 catalog entries request the `mount` group context. Its capability is the first group slot after the fixed driver capabilities. The driver fails if that grant is unavailable and advertises the raw filesystem only in that context. Init discovers configured filesystems in the same context.
+
 FAT32 is a consumer of the block protocol and a provider of the raw filesystem protocol. VFS never issues block calls. The separation is described in the [VFS implementation](../vfs/index.md).
 
 ## Comparison

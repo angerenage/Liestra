@@ -1,6 +1,6 @@
 # Bootfs, configured mounts, and root pivot
 
-Bootfs and FAT32 are raw filesystem providers. Init discovers their `fs/filesystem@1.0` services through the registry and delegates raw root-directory capabilities to the VFS. The VFS uses those supplied capabilities without performing registry discovery for each mount.
+Bootfs and FAT32 are raw filesystem providers. Init discovers their `fs/filesystem@1.0` services in the mount context through the registry and delegates raw root-directory capabilities to the VFS. The VFS uses those supplied capabilities without performing registry discovery for each mount.
 
 ## Initial boot namespace
 

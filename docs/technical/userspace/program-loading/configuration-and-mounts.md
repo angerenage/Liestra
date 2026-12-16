@@ -36,7 +36,7 @@ There are no focused tests for this parser or schema.
 
 ## Configured mounts
 
-`mount_configured_filesystems()` resolves raw filesystem services by the configured registry service name. It processes the root mount first, then all other mounts. If the root provider is absent, nonroot mounts do not proceed.
+`mount_configured_filesystems()` resolves raw filesystem services by the configured registry service name in the mount context. It processes the root mount first, then all other mounts. If the root provider is absent, nonroot mounts do not proceed.
 
 Init intersects configured write intent with the provider's advertised rights. A provider lacking `CAP_WRITE` is mounted read-only even when `read_only` is false. It delegates the selected raw root to the VFS owner before mounting.
 

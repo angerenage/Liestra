@@ -656,7 +656,8 @@ static enum configured_mount_readiness mount_configured_filesystems(const struct
 			const struct init_mount_configuration* mount = &configuration->mounts[index];
 			bool replacing = bindings[index].state == CONFIGURED_MOUNT_STALE;
 			struct registry_service_handle filesystem = {.capability = CAP_ID_INVALID};
-			struct registry_call_result acquire = registry_acquire(&filesystem_query, mount->service, &filesystem);
+			struct registry_call_result acquire =
+					registry_acquire_in_context(vfs_mount_context, &filesystem_query, mount->service, &filesystem);
 			if (acquire.status == REGISTRY_STATUS_NOT_FOUND) {
 				waiting = true;
 				continue;
@@ -736,8 +737,8 @@ static enum configured_mount_readiness mount_configured_filesystems(const struct
 	return waiting ? CONFIGURED_MOUNTS_WAIT : CONFIGURED_MOUNTS_READY;
 }
 
-static enum configured_mount_health check_configured_mounts(
-		const struct init_configuration* configuration, struct configured_mount_binding* bindings) {
+static enum configured_mount_health check_configured_mounts(const struct init_configuration* configuration,
+		struct configured_mount_binding* bindings, cap_id_t vfs_mount_context) {
 	const struct registry_protocol_query query = {
 		.namespace_path = FILESYSTEM_NAMESPACE,
 		.protocol = FILESYSTEM_PROTOCOL_NAME,
@@ -748,8 +749,8 @@ static enum configured_mount_health check_configured_mounts(
 	for (size_t index = 0u; index < configuration->mount_count; index++) {
 		if (bindings[index].state != CONFIGURED_MOUNT_ACTIVE) continue;
 		struct registry_service_handle filesystem = {.capability = CAP_ID_INVALID};
-		struct registry_call_result result =
-				registry_acquire(&query, configuration->mounts[index].service, &filesystem);
+		struct registry_call_result result = registry_acquire_in_context(
+				vfs_mount_context, &query, configuration->mounts[index].service, &filesystem);
 		if (result.transport_status != SYSCALL_STATUS_OK) return CONFIGURED_MOUNT_HEALTH_FAILED;
 		if (result.status == REGISTRY_STATUS_NOT_FOUND) {
 			bindings[index].state = CONFIGURED_MOUNT_STALE;
@@ -1249,7 +1250,8 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			processes[SUPERVISED_DEVICE_MANAGER].state = SUPERVISED_PROCESS_STOPPED;
 		}
 		if (device_manager_started) {
-			enum configured_mount_health health = check_configured_mounts(&configuration, configured_mounts);
+			enum configured_mount_health health =
+					check_configured_mounts(&configuration, configured_mounts, init->vfs_mount_context_cap);
 			if (health == CONFIGURED_MOUNT_HEALTH_FAILED) return 1;
 			if (health == CONFIGURED_MOUNT_HEALTH_CHANGED) {
 				configured_mounts_ready = false;
