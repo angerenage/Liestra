@@ -18,7 +18,8 @@ static bool call_succeeded(struct filesystem_call_result result) {
 	return result.transport_status == SYSCALL_STATUS_OK && result.status == FILESYSTEM_STATUS_OK;
 }
 
-bool init_root_pivot(const struct registry_service_handle* vfs, cap_id_t new_root, uint32_t mount_flags) {
+bool init_root_pivot(
+		const struct registry_service_handle* vfs, cap_id_t context, cap_id_t new_root, uint32_t mount_flags) {
 	const struct registry_protocol_query bootfs_query = {
 		.namespace_path = FILESYSTEM_NAMESPACE,
 		.protocol = FILESYSTEM_PROTOCOL_NAME,
@@ -33,7 +34,8 @@ bool init_root_pivot(const struct registry_service_handle* vfs, cap_id_t new_roo
 	if (vfs == NULL || vfs->capability == CAP_ID_INVALID || vfs->owner == PROCESS_PID_INVALID ||
 			new_root == CAP_ID_INVALID)
 		return false;
-	struct registry_call_result acquire = registry_acquire(&bootfs_query, BOOTFS_SERVICE_NAME, &bootfs);
+	struct registry_call_result acquire =
+			registry_acquire_in_context(context, &bootfs_query, BOOTFS_SERVICE_NAME, &bootfs);
 	if (acquire.transport_status != SYSCALL_STATUS_OK || acquire.status != REGISTRY_STATUS_OK) goto cleanup;
 	struct filesystem_call_result result = filesystem_directory_open(
 			bootfs.capability, "boot", sizeof("boot") - 1u, CAP_READ | CAP_DELEGATE, &modules);

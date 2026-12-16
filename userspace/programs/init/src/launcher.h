@@ -13,6 +13,9 @@ bool bootstrap_launch_registry(struct init_state* init, cap_id_t* out_process_ca
 /* Start the context manager, retain its administrative grants, and install the initial Host context. */
 bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_process_cap);
 
+/* Start VFS and retain its administrative context grant. */
+bool bootstrap_launch_vfs(struct init_state* init, cap_id_t* out_process_cap);
+
 /* Start the Host identity manager from the mounted root and retain its ready grants. */
 bool bootstrap_launch_identity_manager(struct init_state* init, cap_id_t* out_process_cap);
 

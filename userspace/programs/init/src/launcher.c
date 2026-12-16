@@ -739,6 +739,42 @@ static bool wait_ready(cap_id_t ready, process_id_t pid, struct signal_message* 
 	return false;
 }
 
+bool bootstrap_launch_vfs(struct init_state* init, cap_id_t* out_process_cap) {
+	struct self_info self = {0};
+	struct process_info_response child;
+	struct signal_message message;
+	cap_id_t ready = CAP_ID_INVALID;
+	char pid[32];
+	bool success = false;
+	if (init == NULL || out_process_cap == NULL || *out_process_cap != CAP_ID_INVALID ||
+			init->host_environment_cap == CAP_ID_INVALID || init->vfs_mount_context_cap != CAP_ID_INVALID)
+		return false;
+	if (process_self_info(&self) != SYSCALL_STATUS_OK) return false;
+	if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
+	if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
+	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
+	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
+	if (self.pid == PROCESS_PID_INVALID || snprintf(pid, sizeof(pid), "%llu", (unsigned long long)self.pid) <= 0 ||
+			signal_create(&ready) != SYSCALL_STATUS_OK)
+		return false;
+	const char* args[] = {pid};
+	const struct program_capability_argument caps[VFS_STARTUP_CAPABILITY_COUNT] = {
+		[VFS_STARTUP_ENVIRONMENT] =
+				{.capability = init->host_environment_cap, .rights = CAP_CALL | CAP_ALLOCATE | CAP_DERIVE},
+		[VFS_STARTUP_READY] = {.capability = ready, .rights = CAP_SIGNAL},
+	};
+	if (!bootstrap_launch(init, "vfs.elf", "VFS", 1u, args, VFS_STARTUP_CAPABILITY_COUNT, caps, out_process_cap))
+		goto done;
+	if (process_get_info(*out_process_cap, &child) != SYSCALL_STATUS_OK || child.pid == PROCESS_PID_INVALID ||
+			!wait_ready(ready, child.pid, &message) || message.payload.args[0] == CAP_ID_INVALID)
+		goto done;
+	init->vfs_mount_context_cap = message.payload.args[0];
+	success = true;
+done:
+	(void)signal_destroy(ready);
+	return success;
+}
+
 bool bootstrap_launch_identity_manager(struct init_state* init, cap_id_t* out_process_cap) {
 	struct environment_info environment;
 	struct self_info self = {0};

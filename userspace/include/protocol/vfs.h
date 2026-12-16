@@ -16,6 +16,13 @@
 #define VFS_PROTOCOL_NAME "vfs"
 #define VFS_SERVICE_NAME "root"
 
+/* Bootstrap: init PID in argv[0]; ready payload contains the VFS context grant. */
+enum vfs_startup_capability {
+	VFS_STARTUP_ENVIRONMENT = 0u,
+	VFS_STARTUP_READY,
+	VFS_STARTUP_CAPABILITY_COUNT,
+};
+
 enum vfs_op {
 	VFS_OP_OPEN = 0u,
 	VFS_OP_CREATE_FILE = 1u,

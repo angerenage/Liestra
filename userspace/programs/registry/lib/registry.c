@@ -73,6 +73,27 @@ struct registry_call_result registry_advertise_factory(const struct registry_ser
 			REGISTRY_SCOPE_CONTEXT, context_get_capability(), selector, minor, factory, registry_rights, client_rights);
 }
 
+struct registry_call_result registry_advertise_in_context(cap_id_t context,
+		const struct registry_service_selector* selector, uint32_t minor, cap_id_t service,
+		cap_rights_t client_rights) {
+	process_id_t pid;
+	cap_id_t registry, factory = CAP_ID_INVALID;
+	if (selector == NULL || context == CAP_ID_INVALID || service == CAP_ID_INVALID || client_rights == 0u)
+		return local_error(REGISTRY_STATUS_INVALID_ARGUMENT, SYSCALL_STATUS_BAD_ARGUMENT);
+	struct registry_call_result result = registry_get_pid(&pid, &registry);
+	if (result.status != REGISTRY_STATUS_OK) return result;
+	cap_rights_t rights = client_rights | CAP_DELEGATE;
+	syscall_status_t status = registry_static_factory_create(pid, service, rights, &factory);
+	if (status == SYSCALL_STATUS_OK) {
+		result = advertise_factory(
+				registry, pid, REGISTRY_SCOPE_CONTEXT, context, selector, minor, factory, rights, client_rights);
+		(void)cap_drop(factory);
+	}
+	else result = local_error(REGISTRY_STATUS_RESOURCE_FAILURE, status);
+	registry_use_end();
+	return result;
+}
+
 struct registry_call_result registry_advertise_with_authority(cap_id_t publication,
 		const struct registry_service_selector* selector, uint32_t minor, cap_id_t service_capability,
 		cap_rights_t registry_rights, cap_rights_t client_rights) {

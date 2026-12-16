@@ -19,3 +19,5 @@ Opened files bypass the VFS after lookup. Opened directories remain VFS objects 
 The VFS stores mount paths, cached root metadata, and state for opened VFS directories. It delegates file I/O and raw directory mutations to filesystem providers. It does not parse FAT, read boot modules, discover block devices, or supervise filesystem drivers.
 
 See the [registry](../registry/index.md), [device manager](../device-manager/index.md), [capability and IPC](../../core/capability/index.md), and [userspace launch](../../kernel/userspace-launch.md) chapters for those surrounding mechanisms.
+
+At startup VFS creates a separate context for mount administration and passes a grant to init. Init passes an ordinary grant to bootfs, which advertises its raw filesystem service in that context. Init uses the context to find bootfs during the initial mount and root pivot. The VFS administration service remains globally advertised.

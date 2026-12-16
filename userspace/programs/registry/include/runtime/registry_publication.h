@@ -70,6 +70,11 @@ struct registry_call_result registry_advertise_factory_in_scope(enum registry_sc
 		const struct registry_service_selector* selector, uint32_t minor, cap_id_t factory,
 		cap_rights_t registry_rights, cap_rights_t client_rights);
 
+/* Advertise a fixed service in an explicit context. */
+struct registry_call_result registry_advertise_in_context(cap_id_t context,
+		const struct registry_service_selector* selector, uint32_t minor, cap_id_t service_capability,
+		cap_rights_t client_rights);
+
 /* Advertise a fixed global service through a library-provided factory. */
 struct registry_call_result registry_advertise(const struct registry_service_selector* selector, uint32_t minor,
 		cap_id_t service_capability, cap_rights_t client_rights);

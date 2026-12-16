@@ -36,6 +36,7 @@ static channel_id_t bootfs_endpoint = CHANNEL_ID_INVALID;
 static cap_id_t bootfs_activity = CAP_ID_INVALID;
 static cap_id_t bootfs_root_cap = CAP_ID_INVALID;
 static cap_id_t modules_provider = CAP_ID_INVALID;
+static cap_id_t mount_context = CAP_ID_INVALID;
 static struct module_provider_entry* modules;
 static size_t module_count;
 static struct bootfs_file* files;
@@ -434,7 +435,8 @@ static bool advertise_bootfs(void) {
 	status = cap_publish(
 			bootfs_endpoint, BOOTFS_ROOT_OBJECT_ID, self.pid, BOOTFS_SOURCE_RIGHTS, CAP_ID_INVALID, &bootfs_root_cap);
 	if (status != SYSCALL_STATUS_OK) return false;
-	result = registry_advertise(&selector, FILESYSTEM_PROTOCOL_VERSION_MINOR, bootfs_root_cap, BOOTFS_CLIENT_RIGHTS);
+	result = registry_advertise_in_context(
+			mount_context, &selector, FILESYSTEM_PROTOCOL_VERSION_MINOR, bootfs_root_cap, BOOTFS_CLIENT_RIGHTS);
 	return result.status == REGISTRY_STATUS_OK && result.transport_status == SYSCALL_STATUS_OK;
 }
 
@@ -495,7 +497,8 @@ static int bootfs_run(void) {
 int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	(void)argc;
 	(void)argv;
-	if (capc != 1u || capv == NULL || capv[0] == CAP_ID_INVALID) return 1;
+	if (capc != 2u || capv == NULL || capv[0] == CAP_ID_INVALID || capv[1] == CAP_ID_INVALID) return 1;
 	modules_provider = capv[0];
+	mount_context = capv[1];
 	return bootfs_run();
 }

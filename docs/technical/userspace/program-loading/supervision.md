@@ -36,8 +36,8 @@ A failed process wait is not an exit. Init retains the process capability and ru
 
 The main loop starts the context manager after the registry and waits for init's Host context before proceeding:
 
-1. Start VFS from a boot module and verify that opening `/` returns a directory.
-2. Start bootfs with the kernel module provider and mount it at `/`.
+1. Start VFS from a boot module, retain its mount context, and verify that opening `/` returns a directory.
+2. Start bootfs with the kernel module provider and the VFS context. Discover its context-scoped service and mount it at `/`.
 3. Start the framebuffer terminal when available and switch init output after its service appears.
 4. Load `/boot/system.yaml` from bootfs.
 5. Start the userspace loader from a boot module and wait indirectly for its registry advertisement.
@@ -78,7 +78,7 @@ An exit clears subsystem-specific readiness:
 - loader, input, TTY, text-input, device-manager, and shell exits clear their own started flags
 - device-manager loss also clears driver-catalog activation
 
-The dependency policy also selects running transitive dependents for termination. Terminal loss stops the TTY session and shell. Input-manager, keyboard-controller, or text-input loss stops the downstream input chain and shell. Identity-manager loss stops the device manager, the installed input chain and shell. Device-manager loss stops the installed input chain and shell. VFS loss stops the device manager, installed input chain, and shell, while bootfs and the loader remain alive because they do not require the running VFS service after startup. Registry loss selects every other running entry because all service discovery state belongs to the failed process.
+The dependency policy also selects running transitive dependents for termination. Terminal loss stops the TTY session and shell. Input-manager, keyboard-controller, or text-input loss stops the downstream input chain and shell. Identity-manager loss stops the device manager, the installed input chain and shell. Device-manager loss stops the installed input chain and shell. VFS loss stops bootfs, the device manager, installed input chain, and shell, while the loader remains alive because it does not require the running VFS service after startup. Registry loss selects every other running entry because all service discovery state belongs to the failed process.
 
 Each terminated dependent reports through its existing monitor and enters the normal bounded restart policy. Launch guards require provider readiness again, including explicit terminal, TTY-session, and text-input readiness for the shell, so a completed backoff cannot bypass dependency recovery.
 

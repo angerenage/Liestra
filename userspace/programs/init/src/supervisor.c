@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <protocol/context_manager.h>
 #include <protocol/device_manager_control.h>
 #include <protocol/filesystem.h>
 #include <protocol/loader.h>
@@ -318,7 +319,7 @@ static enum vfs_readiness check_vfs_readiness(const struct registry_service_sele
 }
 
 static bool launch_bootfs(const struct init_state* init, cap_id_t* out_process_cap) {
-	struct program_capability_argument argument;
+	struct program_capability_argument arguments[2];
 	cap_id_t modules_cap = CAP_ID_INVALID;
 	syscall_status_t status;
 	bool launched;
@@ -328,11 +329,11 @@ static bool launch_bootfs(const struct init_state* init, cap_id_t* out_process_c
 		printf("init: bootfs modules provider acquisition failed: %u\n", (unsigned)status);
 		return false;
 	}
-	argument = (struct program_capability_argument){
-		.capability = modules_cap,
-		.rights = CAP_CALL | CAP_READ,
+	arguments[0] = (struct program_capability_argument){.capability = modules_cap, .rights = CAP_CALL | CAP_READ};
+	arguments[1] = (struct program_capability_argument){
+		.capability = init->vfs_mount_context_cap, .rights = CONTEXT_DEFAULT_RIGHTS
 	};
-	launched = bootstrap_launch(init, "bootfs.elf", "bootfs", 0u, NULL, 1u, &argument, out_process_cap);
+	launched = bootstrap_launch(init, "bootfs.elf", "bootfs", 0u, NULL, 2u, arguments, out_process_cap);
 	status = cap_drop(modules_cap);
 	if (status != SYSCALL_STATUS_OK) {
 		printf("init: bootfs modules provider capability drop failed: %u\n", (unsigned)status);
@@ -414,7 +415,8 @@ static bool use_terminal_output(void) {
 	return true;
 }
 
-static enum bootfs_mount_readiness mount_bootfs(const struct registry_service_selector* selector, bool at_root) {
+static enum bootfs_mount_readiness mount_bootfs(
+		const struct registry_service_selector* selector, cap_id_t context, bool at_root) {
 	const struct registry_protocol_query vfs_query = {
 		.namespace_path = VFS_ADMIN_NAMESPACE,
 		.protocol = VFS_ADMIN_PROTOCOL_NAME,
@@ -443,7 +445,7 @@ static enum bootfs_mount_readiness mount_bootfs(const struct registry_service_se
 		printf("init: VFS acquisition for bootfs mount failed: %u\n", (unsigned)registry_status);
 		return BOOTFS_MOUNT_FAILED;
 	}
-	registry_status = registry_acquire(&bootfs_query, BOOTFS_SERVICE_NAME, &bootfs_service).status;
+	registry_status = registry_acquire_in_context(context, &bootfs_query, BOOTFS_SERVICE_NAME, &bootfs_service).status;
 	if (registry_status == REGISTRY_STATUS_NOT_FOUND) {
 		if (cap_drop(vfs_service.capability) != SYSCALL_STATUS_OK) return BOOTFS_MOUNT_FAILED;
 		return BOOTFS_MOUNT_WAIT;
@@ -628,7 +630,7 @@ static enum driver_catalog_readiness update_driver_catalog(void) {
 }
 
 static enum configured_mount_readiness mount_configured_filesystems(const struct init_configuration* configuration,
-		struct configured_mount_binding* bindings, bool* bootfs_at_root) {
+		struct configured_mount_binding* bindings, cap_id_t vfs_mount_context, bool* bootfs_at_root) {
 	const struct registry_protocol_query vfs_query = {
 		.namespace_path = VFS_ADMIN_NAMESPACE,
 		.protocol = VFS_ADMIN_PROTOCOL_NAME,
@@ -673,7 +675,7 @@ static enum configured_mount_readiness mount_configured_filesystems(const struct
 			bool delegated_consumed = false;
 			if (status == SYSCALL_STATUS_OK && root_mount && !replacing) {
 				delegated_consumed = true;
-				if (init_root_pivot(&vfs, delegated, read_only ? VFS_MOUNT_READ_ONLY : 0u))
+				if (init_root_pivot(&vfs, vfs_mount_context, delegated, read_only ? VFS_MOUNT_READ_ONLY : 0u))
 					result = (struct filesystem_call_result){
 						.status = FILESYSTEM_STATUS_OK,
 						.transport_status = SYSCALL_STATUS_OK,
@@ -862,7 +864,6 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 	};
 	const struct registry_service_selector* watched_services[] = {
 		&vfs_selector,
-		&bootfs_selector,
 		&terminal_selector,
 		&tty_session_selector,
 		&text_input_selector,
@@ -870,6 +871,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 		&device_manager_selector,
 	};
 	bool bootfs_mounted = false;
+	bool bootfs_watch_ready = false;
 	bool bootfs_at_root = true;
 	bool bootfs_started = false;
 	bool configuration_loaded = false;
@@ -992,7 +994,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 		if (!vfs_started && processes[SUPERVISED_VFS].state == SUPERVISED_PROCESS_STOPPED) {
 			cap_id_t process_cap = CAP_ID_INVALID;
 			process_begin_launch(&processes[SUPERVISED_VFS]);
-			bool launched = bootstrap_launch(init, "vfs.elf", "VFS", 0u, NULL, 0u, NULL, &process_cap);
+			bool launched = bootstrap_launch_vfs(init, &process_cap);
 			if (!process_finish_launch(&processes[SUPERVISED_VFS],
 						SUPERVISED_VFS,
 						self.self_cap,
@@ -1001,6 +1003,10 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 						process_cap))
 				return 1;
 			vfs_started = processes[SUPERVISED_VFS].state == SUPERVISED_PROCESS_RUNNING;
+			if (!vfs_started && init->vfs_mount_context_cap != CAP_ID_INVALID) {
+				(void)cap_drop(init->vfs_mount_context_cap);
+				init->vfs_mount_context_cap = CAP_ID_INVALID;
+			}
 			continue;
 		}
 		if (!vfs_ready) {
@@ -1010,6 +1016,19 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				vfs_ready = true;
 				continue;
 			}
+		}
+		if (vfs_ready && !bootfs_watch_ready) {
+			const struct registry_protocol_query query = {
+				.namespace_path = FILESYSTEM_NAMESPACE,
+				.protocol = FILESYSTEM_PROTOCOL_NAME,
+				.major = FILESYSTEM_PROTOCOL_VERSION_MAJOR,
+				.minor = FILESYSTEM_PROTOCOL_VERSION_MINOR,
+			};
+			uint64_t id, counter;
+			struct registry_call_result watch =
+					registry_watch_in_context(init->vfs_mount_context_cap, &query, registry_activity, &id, &counter);
+			if (watch.status != REGISTRY_STATUS_OK || watch.transport_status != SYSCALL_STATUS_OK) return 1;
+			bootfs_watch_ready = true;
 		}
 		if (vfs_ready && !bootfs_started && processes[SUPERVISED_BOOTFS].state == SUPERVISED_PROCESS_STOPPED) {
 			cap_id_t process_cap = CAP_ID_INVALID;
@@ -1026,7 +1045,8 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			continue;
 		}
 		if (bootfs_started && !bootfs_mounted) {
-			enum bootfs_mount_readiness readiness = mount_bootfs(&bootfs_selector, bootfs_at_root);
+			enum bootfs_mount_readiness readiness =
+					mount_bootfs(&bootfs_selector, init->vfs_mount_context_cap, bootfs_at_root);
 			if (readiness == BOOTFS_MOUNT_FAILED) return 1;
 			if (readiness == BOOTFS_MOUNT_READY) {
 				bootfs_mounted = true;
@@ -1231,8 +1251,8 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			}
 		}
 		if (device_manager_started && !configured_mounts_ready) {
-			enum configured_mount_readiness readiness =
-					mount_configured_filesystems(&configuration, configured_mounts, &bootfs_at_root);
+			enum configured_mount_readiness readiness = mount_configured_filesystems(
+					&configuration, configured_mounts, init->vfs_mount_context_cap, &bootfs_at_root);
 			if (readiness == CONFIGURED_MOUNTS_FAILED) return 1;
 			if (readiness == CONFIGURED_MOUNTS_READY) {
 				configured_mounts_ready = true;
@@ -1357,6 +1377,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				vfs_ready = false;
 				bootfs_started = false;
 				bootfs_mounted = false;
+				bootfs_watch_ready = false;
 				bootfs_at_root = true;
 				terminal_started = false;
 				terminal_ready = false;
@@ -1383,6 +1404,9 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				registry_watches_ready = false;
 				break;
 			case SUPERVISED_VFS:
+				bootfs_watch_ready = false;
+				if (init->vfs_mount_context_cap != CAP_ID_INVALID) (void)cap_drop(init->vfs_mount_context_cap);
+				init->vfs_mount_context_cap = CAP_ID_INVALID;
 				vfs_started = false;
 				vfs_ready = false;
 				bootfs_mounted = false;

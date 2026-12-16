@@ -13,12 +13,12 @@ vfs_dep = declare_dependency(
 	link_with : vfs_client,
 )
 
-vfs_src = files('src/main.c', 'src/server.c')
+vfs_src = files('src/main.c', 'src/server.c', '../context_manager/lib/context_manager.c')
 
 vfs_elf = executable('vfs.elf',
 	sources : vfs_src,
 	c_args : userspace_c_args,
-	include_directories : userspace_inc,
+	include_directories : [userspace_inc, include_directories('../context_manager/include')],
 	dependencies : [vfs_dep, registry_publication_dep],
 	link_whole : userspace_crt,
 	link_with : userspace_link_libs,
