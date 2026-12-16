@@ -9,7 +9,7 @@
 int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	(void)argc;
 	(void)argv;
-	if (capc != DEVICE_DRIVER_CAPABILITY_COUNT || capv == NULL ||
+	if (capc < DEVICE_DRIVER_CAPABILITY_COUNT || capv == NULL ||
 			capv[DEVICE_DRIVER_CAPABILITY_DEVICE] == CAP_ID_INVALID)
 		return 1;
 	cap_id_t device_cap = capv[DEVICE_DRIVER_CAPABILITY_DEVICE];

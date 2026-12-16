@@ -25,6 +25,13 @@ userspace_programs += init_elf
 
 if get_option('tests')
 	hosted_test_suites += [{
+		'name': 'init_identity',
+		'sources': files('test/identity.c', 'src/identity.c'),
+		'include_directories': [include_directories('../../include'), identity_manager_include],
+		'link_target': 'base',
+		'suites': ['unit', 'userspace'],
+	}]
+	hosted_test_suites += [{
 		'name': 'init',
 		'sources': files(
 			'test/arguments.c',

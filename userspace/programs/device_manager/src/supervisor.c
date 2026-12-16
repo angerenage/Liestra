@@ -20,6 +20,7 @@
 #include <runtime/stream.h>
 #include <runtime/vfs.h>
 
+#include "group_context.h"
 #include "server.h"
 
 #define DM_DRIVER_LOADER_SERVICE "elf64"
@@ -284,6 +285,8 @@ static void binding_schedule_retry(struct device_server* server, struct dm_drive
 static void binding_launch(struct device_server* server, struct dm_driver_binding* binding) {
 	struct program_load_result loaded = {.load_cap = CAP_ID_INVALID, .process_id = PROCESS_PID_INVALID};
 	struct program_run_result running = {.process_cap = CAP_ID_INVALID, .thread_cap = CAP_ID_INVALID};
+	cap_id_t* group_caps = NULL;
+	struct program_capability_argument* capv = NULL;
 	syscall_status_t status;
 
 	binding->generation++;
@@ -301,6 +304,22 @@ static void binding_launch(struct device_server* server, struct dm_driver_bindin
 		return;
 	}
 	if (status != SYSCALL_STATUS_OK) goto failed;
+	if (!dm_group_contexts_fit_startup(binding->driver->context_group_count)) {
+		printf(DM_ERROR_PREFIX "driver %.*s requests too many group contexts for process startup\n",
+				(int)binding->driver->name.size,
+				binding->driver->name.data);
+		status = SYSCALL_STATUS_BAD_ARGUMENT;
+		goto failed;
+	}
+	size_t capc = PROCESS_STARTUP_CAP_COUNT + DEVICE_DRIVER_CAPABILITY_COUNT + binding->driver->context_group_count;
+	capv = calloc(capc, sizeof(*capv));
+	if (binding->driver->context_group_count != 0u)
+		group_caps = calloc(binding->driver->context_group_count, sizeof(*group_caps));
+	if (capv == NULL || (binding->driver->context_group_count != 0u && group_caps == NULL)) {
+		status = SYSCALL_STATUS_FAILED;
+		goto failed;
+	}
+	dm_acquire_group_contexts(binding->driver, group_caps);
 	status = program_load(DM_DRIVER_LOADER_SERVICE,
 			binding->driver->executable_cap,
 			binding->driver->name.data,
@@ -309,7 +328,6 @@ static void binding_launch(struct device_server* server, struct dm_driver_bindin
 	if (status != SYSCALL_STATUS_OK) goto failed;
 	binding->process_id = loaded.process_id;
 	{
-		struct program_capability_argument capv[PROCESS_STARTUP_CAP_COUNT + DEVICE_DRIVER_CAPABILITY_COUNT] = {0};
 		capv[PROCESS_STARTUP_CAP_STDIN].capability = CAP_ID_INVALID;
 		capv[PROCESS_STARTUP_CAP_STDOUT] = (struct program_capability_argument){
 			.capability = server->supervisor.stdout_cap,
@@ -349,10 +367,19 @@ static void binding_launch(struct device_server* server, struct dm_driver_bindin
 				.capability = server->io_ports_cap,
 				.rights = server->io_ports_cap == CAP_ID_INVALID ? 0u : DEVICE_DRIVER_IO_PORTS_CAP_RIGHTS,
 			};
-		status = program_run(
-				&loaded, 0u, NULL, PROCESS_STARTUP_CAP_COUNT + DEVICE_DRIVER_CAPABILITY_COUNT, capv, &running);
+		for (size_t i = 0u; i < binding->driver->context_group_count; i++) {
+			capv[PROCESS_STARTUP_CAP_COUNT + DEVICE_DRIVER_CAPABILITY_COUNT + i] = (struct program_capability_argument){
+				.capability = group_caps[i], .rights = group_caps[i] == CAP_ID_INVALID ? 0u : CONTEXT_DEFAULT_RIGHTS
+			};
+		}
+		status = program_run(&loaded, 0u, NULL, capc, capv, &running);
 	}
 	if (status != SYSCALL_STATUS_OK) goto failed;
+	dm_release_group_contexts(group_caps, binding->driver->context_group_count);
+	free(group_caps);
+	group_caps = NULL;
+	free(capv);
+	capv = NULL;
 	loaded.load_cap = CAP_ID_INVALID;
 	binding->process_cap = running.process_cap;
 	status = process_set_guardian(binding->process_cap);
@@ -396,6 +423,9 @@ running_failed:
 	}
 	binding->process_cap = CAP_ID_INVALID;
 failed:
+	if (group_caps != NULL) dm_release_group_contexts(group_caps, binding->driver->context_group_count);
+	free(group_caps);
+	free(capv);
 	if (running.thread_cap != CAP_ID_INVALID) (void)cap_drop(running.thread_cap);
 	if (loaded.load_cap != CAP_ID_INVALID) (void)program_cancel(loaded.load_cap);
 	binding->process_id = PROCESS_PID_INVALID;

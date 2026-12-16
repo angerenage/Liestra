@@ -152,6 +152,7 @@ syscall_status_t context_issue(cap_id_t context, process_id_t manager_pid, cap_i
 syscall_status_t channel_reply(cap_call_id_t call, const void* data, size_t size, syscall_status_t status) {
 	(void)call;
 	cr_assert(size <= sizeof(response));
+	cr_assert_eq(data == NULL, size == 0u);
 	response_size = size;
 	response_status = status;
 	if (size != 0u) memcpy(response, data, size);
@@ -477,5 +478,19 @@ Test(identity_manager, renaming_group_preserves_live_path_and_filters_by_name) {
 	struct identity_group_info g;
 	memcpy(&g, response, sizeof(g));
 	cr_assert_eq(g.gid, 50u);
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, missing_group_returns_empty_successful_reply) {
+	init(initial);
+	struct identity_list_request req = {
+		.header = {.op = IDENTITY_OP_LIST_GROUPS},
+		.capacity = 1u,
+		.filter = IDENTITY_FILTER_INIT,
+	};
+	memcpy(req.filter.name, "missing", sizeof("missing"));
+	invoke(public_cap, &req, sizeof(req), sizeof(struct identity_group_info));
+	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
+	cr_assert_eq(response_size, 0u);
 	identity_manager_destroy(&manager);
 }

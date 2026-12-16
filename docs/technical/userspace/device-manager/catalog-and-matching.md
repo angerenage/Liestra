@@ -10,16 +10,21 @@ Driver catalog structures and parsing are implemented in `userspace/programs/dev
 - one normalized absolute executable path
 - a nonempty ordered list of unique UTF-8 compatible IDs
 - an optional list of unique root capability names
+- an optional `context_groups` list of unique identity group names
+
+For example, `context_groups: [mount, hardware]` requests both group contexts. The manager resolves and authorizes each group before launching the driver. A group that is missing or unavailable to the manager leaves an invalid capability in its corresponding slot; the driver can decide how to proceed. Available groups must be configured and associated with contexts, and the manager's context must be allowed to elevate to them.
 
 Recognized root capabilities are `memory_allocator`, `dma`, `interrupts`, and `io_ports`. Unknown or duplicate mapping keys, capabilities, compatible IDs, or driver names reject the complete catalog. Extra YAML documents are rejected. Parsing builds a temporary catalog and exposes no partial state on failure.
 
-The catalog has no explicit driver-count or compatible-count quota. Limits are available memory, YAML sizes, the 255-byte compatible-ID limit, the 63-byte driver-name limit, and the IPC-compatible executable-path bound.
+The catalog has no explicit driver-count, compatible-count, or context-group-count quota. Limits include available memory, YAML sizes, the 255-byte compatible-ID limit, the 63-byte driver-name limit, and the IPC-compatible executable-path bound. Launching a driver also requires its full capability vector to fit in the loader request and process startup payload.
 
 ## Boot and installed catalogs
 
 At startup, `main()` loads `/boot/boot-drivers.yaml`, which is built from `userspace/config/boot_drivers.yaml`. It contains the storage path needed to discover and mount the configured root filesystem. Executables use `/boot` paths supplied by bootfs.
 
 After configured mounts are ready, `update_driver_catalog()` in `userspace/programs/init/src/supervisor.c` obtains the manager control capability with `CAP_WRITE` through the registry and requests `/etc/drivers.yaml`. That file is built from `userspace/config/drivers.yaml`, uses installed `/bin` executables, and adds the non-boot input drivers.
+
+The Identity Manager starts only after the root filesystem is mounted, so group context slots for boot drivers are initially invalid. Existing boot drivers retain their original declaration when the installed catalog is activated, changing their requested contexts takes effect on a future launch, not on the already running process.
 
 The manager advertises ordinary control clients only `CAP_CALL | CAP_READ`. The registry retains `CAP_WRITE`, allowing init's privileged `registry_grant()` path to obtain `DEVICE_MANAGER_CONTROL_RIGHTS` for replacement.
 

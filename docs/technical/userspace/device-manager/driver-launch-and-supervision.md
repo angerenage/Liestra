@@ -8,8 +8,8 @@ One `struct dm_driver_binding` in `userspace/programs/device_manager/src/supervi
 
 1. Increment the binding generation and enter `DM_DRIVER_STARTING`.
 2. Open and cache the catalog executable through the registry and VFS if it is not already cached.
-3. Prepare a process through the `elf64` loader service.
-4. Run it with no arguments and the fixed `DEVICE_DRIVER_CAPABILITY_COUNT` capability vector.
+3. Resolve each requested group through the Identity Manager and acquire its context using the manager's current context as authorization.
+4. Prepare a process through the `elf64` loader service and run it with no arguments. Its capability vector contains the fixed driver slots followed by one context capability per requested group, in catalog order.
 5. Install the manager as the process guardian.
 6. Drop the returned initial-thread capability.
 7. Spawn a detached manager thread that waits on the process capability.
@@ -18,6 +18,10 @@ One `struct dm_driver_binding` in `userspace/programs/device_manager/src/supervi
 There is no driver readiness handshake. Running means only that process creation and monitor setup succeeded. A driver publishes services or creates children later through its own protocol flow.
 
 The startup capability vector contains the device grant, private captured stdout and stderr streams, and only the root authorities requested by the catalog entry. Unrequested slots are invalid. A requested optional DMA or I/O-port root can also be invalid on a platform where it is unavailable. The manager does not reject that catalog entry before launch.
+
+The application's `capv` starts with the five fixed `DEVICE_DRIVER_CAPABILITY_*` slots: device, memory allocator, DMA, interrupts, and I/O ports. Group `i` in the catalog is `capv[DEVICE_DRIVER_CAPABILITY_COUNT + i]`; `capc` is the fixed count plus the number of requested groups. Missing or unavailable groups have `CAP_ID_INVALID` in their slots. For example, `context_groups: [mount, hardware]` puts `mount` at index 5 and `hardware` at index 6, even if either is unavailable. The driver decides whether to continue without a grant.
+
+The driver's default context remains the manager's inherited context. A group grant is derived from the policy-authorized source context, so revoking that authorization also revokes the grant. Drivers are not automatically restarted when such a grant is revoked.
 
 The device grant has call, read, and manage rights. Root grants use the masks in `userspace/programs/device_manager/include/protocol/device.h`. The loader also gives every process the common registry grant and heap allocator through `struct process_startup_info`. A catalog request for `memory_allocator` is separate. It adds the physical-memory claim and derivation authority used by hardware drivers.
 

@@ -17,6 +17,7 @@ device_manager_src = files(
 	'src/bootstrap.c',
 	'src/device.c',
 	'src/driver.c',
+	'src/group_context.c',
 	'src/main.c',
 	'src/server.c',
 	'src/source.c',
@@ -27,7 +28,7 @@ device_manager_elf = executable('device_manager.elf',
 	sources : device_manager_src,
 	c_args : userspace_c_args,
 	include_directories : [userspace_inc, device_manager_include],
-	dependencies : [userspace_yaml_dep, loader_dep, vfs_dep, registry_publication_dep],
+	dependencies : [userspace_yaml_dep, loader_dep, vfs_dep, registry_publication_dep, identity_manager_dep],
 	link_whole : userspace_crt,
 	link_with : userspace_link_libs,
 	link_args : userspace_link_args,
@@ -38,6 +39,20 @@ device_manager_elf = executable('device_manager.elf',
 userspace_programs += device_manager_elf
 
 if get_option('tests')
+	hosted_test_suites += [{
+		'name': 'device_manager_group_contexts',
+		'sources': files('test/group_contexts.c', 'src/group_context.c'),
+		'include_directories': [include_directories('../../include'), device_manager_include, identity_manager_include],
+		'link_target': 'base',
+		'suites': ['unit', 'userspace'],
+	}]
+	hosted_test_suites += [{
+		'name': 'device_manager_catalog',
+		'sources': files('test/catalog.c', 'src/driver.c'),
+		'include_directories': [include_directories('../../include'), device_manager_include, vfs_include],
+		'link_target': 'libyaml',
+		'suites': ['unit', 'userspace'],
+	}]
 	hosted_test_suites += [{
 		'name': 'device_manager_state',
 		'sources': files(

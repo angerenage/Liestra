@@ -43,6 +43,7 @@ static void driver_deinit(struct dm_driver* driver) {
 	if (driver->executable_cap != CAP_ID_INVALID) (void)cap_drop(driver->executable_cap);
 	free(driver->name.data);
 	free(driver->executable.data);
+	free(driver->context_groups);
 	for (size_t index = 0u; index < driver->compatible_count; index++) free(driver->compatible_ids[index].data);
 	free(driver->compatible_ids);
 	free(driver);
@@ -147,6 +148,49 @@ static enum dm_driver_catalog_status parse_capabilities(
 	return DM_DRIVER_CATALOG_OK;
 }
 
+static enum dm_driver_catalog_status append_context_group(struct dm_driver* driver, const yaml_node_t* node) {
+	if (node == NULL || node->type != YAML_SCALAR_NODE || node->data.scalar.length == 0u ||
+			node->data.scalar.length > IDENTITY_NAME_MAX)
+		return DM_DRIVER_CATALOG_INVALID;
+
+	for (size_t i = 0u; i < node->data.scalar.length; i++) {
+		unsigned char c = node->data.scalar.value[i];
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
+					c == '.'))
+			return DM_DRIVER_CATALOG_INVALID;
+	}
+
+	for (size_t i = 0u; i < driver->context_group_count; i++)
+		if (strlen(driver->context_groups[i]) == node->data.scalar.length &&
+				memcmp(driver->context_groups[i], node->data.scalar.value, node->data.scalar.length) == 0)
+			return DM_DRIVER_CATALOG_INVALID;
+
+	if (driver->context_group_count == SIZE_MAX ||
+			driver->context_group_count + 1u > SIZE_MAX / sizeof(*driver->context_groups))
+		return DM_DRIVER_CATALOG_NO_MEMORY;
+
+	void* resized =
+			realloc(driver->context_groups, (driver->context_group_count + 1u) * sizeof(*driver->context_groups));
+	if (resized == NULL) return DM_DRIVER_CATALOG_NO_MEMORY;
+	driver->context_groups = resized;
+
+	char* name = driver->context_groups[driver->context_group_count++];
+	memcpy(name, node->data.scalar.value, node->data.scalar.length);
+	name[node->data.scalar.length] = '\0';
+
+	return DM_DRIVER_CATALOG_OK;
+}
+
+static enum dm_driver_catalog_status parse_context_groups(
+		struct dm_driver* driver, yaml_document_t* document, const yaml_node_t* node) {
+	if (node == NULL || node->type != YAML_SEQUENCE_NODE) return DM_DRIVER_CATALOG_INVALID;
+	for (yaml_node_item_t* item = node->data.sequence.items.start; item != node->data.sequence.items.top; item++) {
+		enum dm_driver_catalog_status status = append_context_group(driver, yaml_document_get_node(document, *item));
+		if (status != DM_DRIVER_CATALOG_OK) return status;
+	}
+	return DM_DRIVER_CATALOG_OK;
+}
+
 static enum dm_driver_catalog_status parse_driver(struct dm_driver_catalog* catalog, yaml_document_t* document,
 		const yaml_node_t* name_node, const yaml_node_t* declaration) {
 	struct dm_driver* driver;
@@ -154,6 +198,7 @@ static enum dm_driver_catalog_status parse_driver(struct dm_driver_catalog* cata
 	bool have_executable = false;
 	bool have_compatible_ids = false;
 	bool have_capabilities = false;
+	bool have_context_groups = false;
 
 	if (name_node == NULL || name_node->type != YAML_SCALAR_NODE ||
 			!dm_identifier_valid(name_node->data.scalar.value, name_node->data.scalar.length) || declaration == NULL ||
@@ -189,6 +234,11 @@ static enum dm_driver_catalog_status parse_driver(struct dm_driver_catalog* cata
 			if (have_capabilities) goto fail;
 			have_capabilities = true;
 			status = parse_capabilities(driver, document, value);
+		}
+		else if (scalar_equal(key, "context_groups")) {
+			if (have_context_groups) goto fail;
+			have_context_groups = true;
+			status = parse_context_groups(driver, document, value);
 		}
 		else goto fail;
 		if (status != DM_DRIVER_CATALOG_OK) goto fail;

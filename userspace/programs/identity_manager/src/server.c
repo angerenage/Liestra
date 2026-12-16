@@ -558,7 +558,7 @@ static void list_records(struct identity_manager* m, const struct cap_request* c
 		memcpy(result + returned++ * size, item, size);
 	}
 
-	(void)reply(call, result, returned * size, SYSCALL_STATUS_OK);
+	(void)reply(call, returned == 0u ? NULL : result, returned * size, SYSCALL_STATUS_OK);
 	free(result);
 }
 

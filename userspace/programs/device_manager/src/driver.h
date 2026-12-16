@@ -4,6 +4,8 @@
 
 #include <base/cap.h>
 
+#include <protocol/identity_manager.h>
+
 #include "device.h"
 
 #define DM_DRIVER_CATALOG_PATH "/boot/boot-drivers.yaml"
@@ -29,6 +31,8 @@ enum dm_driver_capability {
 struct dm_driver {
 	struct dm_string name;
 	struct dm_string executable;
+	char (*context_groups)[IDENTITY_NAME_MAX + 1u];
+	size_t context_group_count;
 	struct dm_string* compatible_ids;
 	size_t compatible_count;
 	uint32_t root_capabilities;
