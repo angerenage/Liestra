@@ -1,4 +1,6 @@
 #pragma once
 
-/* Advertise the global VFS services and serve their calls. */
-int vfs_server_run(void);
+#include <base/cap.h>
+
+/* Advertise the VFS services and serve their calls. */
+int vfs_server_run(cap_id_t mount_context);

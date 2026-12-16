@@ -6,7 +6,8 @@
  * The VFS administration service manages the global mount namespace. It
  * installs, replaces and removes filesystem mounts, including the atomic
  * replacement of the root filesystem while retaining bootfs at /boot.
- * File and directory operations use the separate VFS namespace protocol.
+ * The service is advertised in the mount context. File and directory
+ * operations use the separate VFS namespace protocol.
  *
  * Current specification version: 1.0-beta
  */

@@ -18,7 +18,7 @@ Readiness is not the existence of a mounted root. `check_vfs_readiness()` acquir
 4. Publish a distinct administration object to the VFS process.
 5. Advertise it as `fs/vfs-admin@1.0/root`, followed by the namespace object as `fs/vfs@1.0/root`.
 
-The namespace client mask is `CAP_CALL | CAP_READ | CAP_WRITE | CAP_DELEGATE`. The separate administration service carries `CAP_CALL | CAP_MANAGE | CAP_DELEGATE`, init acquires it from the registry for mount operations. Registry access to administration is not yet restricted.
+The namespace client mask is `CAP_CALL | CAP_READ | CAP_WRITE | CAP_DELEGATE`. The separate administration service carries `CAP_CALL | CAP_MANAGE | CAP_DELEGATE`, init acquires it from the registry in the mount context for mount operations.
 
 ## In-memory state
 

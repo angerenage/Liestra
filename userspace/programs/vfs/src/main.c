@@ -49,5 +49,5 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 			SYSCALL_STATUS_OK)
 		return 1;
 	(void)cap_drop(capv[VFS_STARTUP_READY]);
-	return vfs_server_run();
+	return vfs_server_run(context);
 }

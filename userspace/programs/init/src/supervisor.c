@@ -440,7 +440,7 @@ static enum bootfs_mount_readiness mount_bootfs(
 	bool mounted = false;
 
 	(void)selector;
-	registry_status = registry_acquire(&vfs_query, VFS_ADMIN_SERVICE_NAME, &vfs_service).status;
+	registry_status = registry_acquire_in_context(context, &vfs_query, VFS_ADMIN_SERVICE_NAME, &vfs_service).status;
 	if (registry_status != REGISTRY_STATUS_OK) {
 		printf("init: VFS acquisition for bootfs mount failed: %u\n", (unsigned)registry_status);
 		return BOOTFS_MOUNT_FAILED;
@@ -646,7 +646,8 @@ static enum configured_mount_readiness mount_configured_filesystems(const struct
 	struct registry_service_handle vfs = {.capability = CAP_ID_INVALID};
 	bool waiting = false;
 	if (bootfs_at_root == NULL ||
-			registry_acquire(&vfs_query, VFS_ADMIN_SERVICE_NAME, &vfs).status != REGISTRY_STATUS_OK)
+			registry_acquire_in_context(vfs_mount_context, &vfs_query, VFS_ADMIN_SERVICE_NAME, &vfs).status !=
+					REGISTRY_STATUS_OK)
 		return CONFIGURED_MOUNTS_FAILED;
 	for (size_t order = 0u; order < 2u; order++) {
 		for (size_t index = 0u; index < configuration->mount_count; index++) {
