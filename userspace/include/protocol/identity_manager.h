@@ -163,7 +163,7 @@ struct identity_elevate_request {
 	cap_rights_t rights;
 };
 
-/* Bootstrap only: init PID and Context Manager PID are argv[0..1].
+/* Bootstrap only: init PID, Context Manager PID and initial configuration path are argv[0..2].
  * Ready payload: public, admin, binder, environment ID. */
 enum identity_startup_capability {
 	IDENTITY_STARTUP_CONTEXT_PROVIDER = 0u,

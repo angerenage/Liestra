@@ -4,18 +4,9 @@
 
 #include <criterion/criterion.h>
 
-static syscall_status_t reload_status;
-static unsigned reload_calls;
 static syscall_status_t find_status;
 static syscall_status_t bind_status;
 static unsigned bind_calls;
-
-syscall_status_t identity_reload(cap_id_t admin, const char* path) {
-	cr_assert_eq(admin, 44u);
-	cr_assert_str_eq(path, "boot/boot_identities.yaml");
-	reload_calls++;
-	return reload_status;
-}
 
 syscall_status_t identity_find_group(cap_id_t manager, const char* name, struct identity_group_info* out) {
 	cr_assert_eq(manager, 11u);
@@ -47,17 +38,4 @@ Test(init_identity, propagates_binding_failure) {
 	bind_status = SYSCALL_STATUS_DENIED;
 	cr_assert_eq(init_bind_root_group(11u, 22u, 33u), SYSCALL_STATUS_DENIED);
 	cr_assert_eq(bind_calls, 1u);
-}
-
-Test(init_identity, loads_base_before_binding) {
-	cr_assert_eq(init_load_base_identities(11u, 44u, 22u, 33u), SYSCALL_STATUS_OK);
-	cr_assert_eq(reload_calls, 1u);
-	cr_assert_eq(bind_calls, 1u);
-}
-
-Test(init_identity, failed_reload_does_not_bind) {
-	reload_status = SYSCALL_STATUS_UNAVAILABLE;
-	cr_assert_eq(init_load_base_identities(11u, 44u, 22u, 33u), SYSCALL_STATUS_UNAVAILABLE);
-	cr_assert_eq(reload_calls, 1u);
-	cr_assert_eq(bind_calls, 0u);
 }

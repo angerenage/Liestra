@@ -782,7 +782,7 @@ bool bootstrap_launch_identity_manager(struct init_state* init, cap_id_t* out_pr
 	struct signal_message message;
 	cap_id_t ready = CAP_ID_INVALID;
 	char init_pid[32], provider_pid[32];
-	const char* arguments[] = {init_pid, provider_pid};
+	const char* arguments[] = {init_pid, provider_pid, "boot/boot_identities.yaml"};
 	bool success = false;
 
 	if (init == NULL || out_process_cap == NULL || *out_process_cap != CAP_ID_INVALID ||
@@ -813,7 +813,7 @@ bool bootstrap_launch_identity_manager(struct init_state* init, cap_id_t* out_pr
 	if (!bootstrap_launch(init,
 				"identity_manager.elf",
 				"identity manager",
-				2u,
+				3u,
 				arguments,
 				IDENTITY_STARTUP_CAPABILITY_COUNT,
 				capabilities,
@@ -826,26 +826,30 @@ bool bootstrap_launch_identity_manager(struct init_state* init, cap_id_t* out_pr
 			message.payload.args[1] == message.payload.args[2] || message.payload.args[3] != environment.id)
 		goto done;
 
-	syscall_status_t binding = init_load_base_identities(
-			message.payload.args[0], message.payload.args[1], message.payload.args[2], context_get_capability());
+	syscall_status_t binding =
+			init_bind_root_group(message.payload.args[0], message.payload.args[2], context_get_capability());
 	if (binding != SYSCALL_STATUS_OK) {
-		printf("init: failed to load base identities or bind root group: %u\n", (unsigned)binding);
+		printf("init: failed to bind root group: %u\n", (unsigned)binding);
 		(void)cap_drop(message.payload.args[0]);
 		(void)cap_drop(message.payload.args[1]);
 		(void)cap_drop(message.payload.args[2]);
 		goto done;
 	}
+	(void)cap_drop(message.payload.args[0]);
+	(void)cap_drop(message.payload.args[1]);
+	(void)cap_drop(message.payload.args[2]);
+	goto done;
+}
 
-	init->identity_public_cap = message.payload.args[0];
-	init->identity_admin_cap = message.payload.args[1];
-	init->identity_binder_cap = message.payload.args[2];
-	printf("init: identity manager ready for environment %llu\n", (unsigned long long)environment.id);
-	success = true;
+init->identity_public_cap = message.payload.args[0];
+init->identity_admin_cap = message.payload.args[1];
+init->identity_binder_cap = message.payload.args[2];
+printf("init: identity manager ready for environment %llu\n", (unsigned long long)environment.id);
+success = true;
 
-done:
-	if (ready != CAP_ID_INVALID) (void)signal_destroy(ready);
-	if (!success) printf("init: identity manager startup failed\n");
-	return success;
+done : if (ready != CAP_ID_INVALID)(void) signal_destroy(ready);
+if (!success) printf("init: identity manager startup failed\n");
+return success;
 }
 
 bool installed_launch_terminal_session(const struct init_state* init, const char* file_name, const char* description,
