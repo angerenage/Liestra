@@ -739,15 +739,7 @@ static bool wait_ready(cap_id_t ready, process_id_t pid, struct signal_message* 
 	return false;
 }
 
-bool installed_launch_identity_manager(struct init_state* init, cap_id_t* out_process_cap) {
-	const struct registry_protocol_query query = {
-		.namespace_path = VFS_NAMESPACE,
-		.protocol = VFS_PROTOCOL_NAME,
-		.major = VFS_PROTOCOL_VERSION_MAJOR,
-		.minor = VFS_PROTOCOL_VERSION_MINOR,
-	};
-	struct registry_service_handle vfs = {.capability = CAP_ID_INVALID};
-	struct filesystem_node_handle directory = {.capability = CAP_ID_INVALID};
+bool bootstrap_launch_identity_manager(struct init_state* init, cap_id_t* out_process_cap) {
 	struct environment_info environment;
 	struct self_info self = {0};
 	struct process_info_response child;
@@ -774,24 +766,15 @@ bool installed_launch_identity_manager(struct init_state* init, cap_id_t* out_pr
 			environment.id == ENVIRONMENT_ID_INVALID)
 		goto done;
 
-	struct registry_call_result acquired = registry_acquire(&query, VFS_SERVICE_NAME, &vfs);
-	if (acquired.status != REGISTRY_STATUS_OK || acquired.transport_status != SYSCALL_STATUS_OK) goto done;
-	struct filesystem_call_result opened =
-			vfs_open(vfs.capability, "/etc", sizeof("/etc") - 1u, CAP_READ | CAP_DELEGATE, &directory);
-	if (opened.transport_status != SYSCALL_STATUS_OK || opened.status != FILESYSTEM_STATUS_OK ||
-			directory.info.type != FILESYSTEM_NODE_DIRECTORY)
-		goto done;
 	if (signal_create(&ready) != SYSCALL_STATUS_OK) goto done;
 
 	const struct program_capability_argument capabilities[IDENTITY_STARTUP_CAPABILITY_COUNT] = {
 		[IDENTITY_STARTUP_CONTEXT_PROVIDER] = {.capability = init->context_manager_cap, .rights = CAP_CALL},
 		[IDENTITY_STARTUP_ENVIRONMENT] =
 				{.capability = init->host_environment_cap, .rights = IDENTITY_CONTEXT_PROOF_RIGHTS},
-		[IDENTITY_STARTUP_CONFIGURATION_DIRECTORY] =
-				{.capability = directory.capability, .rights = CAP_CALL | CAP_READ},
 		[IDENTITY_STARTUP_READY] = {.capability = ready, .rights = CAP_SIGNAL},
 	};
-	if (!installed_launch(init,
+	if (!bootstrap_launch(init,
 				"identity_manager.elf",
 				"identity manager",
 				2u,
@@ -807,10 +790,10 @@ bool installed_launch_identity_manager(struct init_state* init, cap_id_t* out_pr
 			message.payload.args[1] == message.payload.args[2] || message.payload.args[3] != environment.id)
 		goto done;
 
-	syscall_status_t binding =
-			init_bind_root_group(message.payload.args[0], message.payload.args[2], context_get_capability());
+	syscall_status_t binding = init_load_base_identities(
+			message.payload.args[0], message.payload.args[1], message.payload.args[2], context_get_capability());
 	if (binding != SYSCALL_STATUS_OK) {
-		printf("init: failed to bind initial context to root group: %u\n", (unsigned)binding);
+		printf("init: failed to load base identities or bind root group: %u\n", (unsigned)binding);
 		(void)cap_drop(message.payload.args[0]);
 		(void)cap_drop(message.payload.args[1]);
 		(void)cap_drop(message.payload.args[2]);
@@ -825,8 +808,6 @@ bool installed_launch_identity_manager(struct init_state* init, cap_id_t* out_pr
 
 done:
 	if (ready != CAP_ID_INVALID) (void)signal_destroy(ready);
-	if (directory.capability != CAP_ID_INVALID) (void)cap_drop(directory.capability);
-	if (vfs.capability != CAP_ID_INVALID) (void)cap_drop(vfs.capability);
 	if (!success) printf("init: identity manager startup failed\n");
 	return success;
 }

@@ -1180,8 +1180,23 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			text_input_started = processes[SUPERVISED_TEXT_INPUT].state == SUPERVISED_PROCESS_RUNNING;
 			continue;
 		}
-		if (loader_started && !device_manager_started &&
-				processes[SUPERVISED_DEVICE_MANAGER].state == SUPERVISED_PROCESS_STOPPED) {
+		if (bootfs_mounted && processes[SUPERVISED_IDENTITY_MANAGER].state == SUPERVISED_PROCESS_STOPPED) {
+			cap_id_t process_cap = CAP_ID_INVALID;
+			process_begin_launch(&processes[SUPERVISED_IDENTITY_MANAGER]);
+			bool launched = bootstrap_launch_identity_manager(init, &process_cap);
+			if (!process_finish_launch(&processes[SUPERVISED_IDENTITY_MANAGER],
+						SUPERVISED_IDENTITY_MANAGER,
+						self.self_cap,
+						supervisor_control,
+						launched,
+						process_cap))
+				return 1;
+			if (processes[SUPERVISED_IDENTITY_MANAGER].state != SUPERVISED_PROCESS_RUNNING)
+				reset_identity_manager(init);
+			continue;
+		}
+		if (loader_started && processes[SUPERVISED_IDENTITY_MANAGER].state == SUPERVISED_PROCESS_RUNNING &&
+				!device_manager_started && processes[SUPERVISED_DEVICE_MANAGER].state == SUPERVISED_PROCESS_STOPPED) {
 			cap_id_t process_cap = CAP_ID_INVALID;
 			process_begin_launch(&processes[SUPERVISED_DEVICE_MANAGER]);
 			enum device_manager_launch_result result = device_manager_launch(init, &process_cap);
@@ -1213,9 +1228,6 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			if (health == CONFIGURED_MOUNT_HEALTH_CHANGED) {
 				configured_mounts_ready = false;
 				driver_catalog_updated = false;
-				if (processes[SUPERVISED_IDENTITY_MANAGER].state == SUPERVISED_PROCESS_RUNNING)
-					(void)process_kill(processes[SUPERVISED_IDENTITY_MANAGER].process_cap,
-							PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);
 			}
 		}
 		if (device_manager_started && !configured_mounts_ready) {
@@ -1226,22 +1238,6 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				configured_mounts_ready = true;
 				continue;
 			}
-		}
-		if (device_manager_started && loader_started && configured_mounts_ready &&
-				processes[SUPERVISED_IDENTITY_MANAGER].state == SUPERVISED_PROCESS_STOPPED) {
-			cap_id_t process_cap = CAP_ID_INVALID;
-			process_begin_launch(&processes[SUPERVISED_IDENTITY_MANAGER]);
-			bool launched = installed_launch_identity_manager(init, &process_cap);
-			if (!process_finish_launch(&processes[SUPERVISED_IDENTITY_MANAGER],
-						SUPERVISED_IDENTITY_MANAGER,
-						self.self_cap,
-						supervisor_control,
-						launched,
-						process_cap))
-				return 1;
-			if (processes[SUPERVISED_IDENTITY_MANAGER].state != SUPERVISED_PROCESS_RUNNING)
-				reset_identity_manager(init);
-			continue;
 		}
 		if (configured_mounts_ready && !driver_catalog_updated) {
 			enum driver_catalog_readiness readiness = update_driver_catalog();

@@ -14,7 +14,7 @@ bool bootstrap_launch_registry(struct init_state* init, cap_id_t* out_process_ca
 bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_process_cap);
 
 /* Start the Host identity manager from the mounted root and retain its ready grants. */
-bool installed_launch_identity_manager(struct init_state* init, cap_id_t* out_process_cap);
+bool bootstrap_launch_identity_manager(struct init_state* init, cap_id_t* out_process_cap);
 
 /* Load and start one supervised userspace boot module with arguments and application capabilities. */
 bool bootstrap_launch(const struct init_state* init, const char* module_name, const char* description, size_t argc,

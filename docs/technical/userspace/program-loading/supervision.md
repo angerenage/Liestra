@@ -41,12 +41,13 @@ The main loop starts the context manager after the registry and waits for init's
 3. Start the framebuffer terminal when available and switch init output after its service appears.
 4. Load `/boot/system.yaml` from bootfs.
 5. Start the userspace loader from a boot module and wait indirectly for its registry advertisement.
-6. Start the device manager from `/boot/device_manager.elf` once loader and VFS are available.
-7. Wait for configured filesystem services, pivot the root when configured, and mount remaining filesystems.
-8. Ask the device manager to replace the boot driver catalog with `/etc/drivers.yaml`.
-9. Start the installed input stack.
-10. Start the installed TTY session when a terminal exists.
-11. Start the shell after text-input and TTY-session services are available.
+6. Start the identity manager from a boot module, reload `/boot/boot_identities.yaml`, and bind the initial context to the root group.
+7. Start the device manager from `/boot/device_manager.elf` once the identity manager, loader and VFS are available.
+8. Wait for configured filesystem services, pivot the root when configured, and mount remaining filesystems.
+9. Ask the device manager to replace the boot driver catalog with `/etc/drivers.yaml`.
+10. Start the installed input stack.
+11. Start the installed TTY session when a terminal exists.
+12. Start the shell after text-input and TTY-session services are available.
 
 The source order is not the dependency order by itself. Guards such as `driver_catalog_updated`, service availability, and per-process state defer later branches until prerequisites are true.
 
@@ -77,7 +78,7 @@ An exit clears subsystem-specific readiness:
 - loader, input, TTY, text-input, device-manager, and shell exits clear their own started flags
 - device-manager loss also clears driver-catalog activation
 
-The dependency policy also selects running transitive dependents for termination. Terminal loss stops the TTY session and shell. Input-manager, keyboard-controller, or text-input loss stops the downstream input chain and shell. Device-manager loss stops the installed input chain and shell. VFS loss stops the device manager, installed input chain, and shell, while bootfs and the loader remain alive because they do not require the running VFS service after startup. Registry loss selects every other running entry because all service discovery state belongs to the failed process.
+The dependency policy also selects running transitive dependents for termination. Terminal loss stops the TTY session and shell. Input-manager, keyboard-controller, or text-input loss stops the downstream input chain and shell. Identity-manager loss stops the device manager, the installed input chain and shell. Device-manager loss stops the installed input chain and shell. VFS loss stops the device manager, installed input chain, and shell, while bootfs and the loader remain alive because they do not require the running VFS service after startup. Registry loss selects every other running entry because all service discovery state belongs to the failed process.
 
 Each terminated dependent reports through its existing monitor and enters the normal bounded restart policy. Launch guards require provider readiness again, including explicit terminal, TTY-session, and text-input readiness for the shell, so a completed backoff cannot bypass dependency recovery.
 

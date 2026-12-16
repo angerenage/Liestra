@@ -213,6 +213,12 @@ system_configuration = configure_file(
 	copy : true,
 )
 
+identity_base_configuration = configure_file(
+	input : 'config/boot_identities.yaml',
+	output : 'boot_identities.yaml',
+	copy : true,
+)
+
 identity_configuration = configure_file(
 	input : 'config/identities.yaml',
 	output : 'identities.yaml',
@@ -239,6 +245,7 @@ userspace_boot_programs = [
 	bootfs_elf,
 	loader_elf,
 	device_manager_elf,
+	identity_manager_elf,
 	terminal_elf,
 	acpi_parser_elf,
 	dt_parser_elf,
@@ -255,6 +262,7 @@ userspace_boot_programs = [
 userspace_boot_modules = userspace_boot_programs + [
 	boot_driver_catalog,
 	system_configuration,
+	identity_base_configuration,
 	commit_mono_regular_font,
 ]
 
