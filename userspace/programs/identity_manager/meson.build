@@ -1,4 +1,5 @@
 identity_manager_include = include_directories('include')
+identity_manager_protocol_dep = declare_dependency(include_directories : identity_manager_include)
 
 identity_manager_client = static_library('identity_manager_client',
 	sources : files('lib/identity_manager.c'),
@@ -38,7 +39,8 @@ if get_option('tests')
 	{
 		'name': 'identity_manager',
 		'sources': files('test/identity.c', 'src/policy.c', 'src/configuration.c', 'src/server.c'),
-		'include_directories': [include_directories('../../include', 'src'), context_manager_include],
+		'include_directories': [include_directories('../../include', 'src')],
+		'dependencies': [context_manager_protocol_dep],
 		'link_target': 'libyaml',
 		'suites': ['unit', 'userspace'],
 	}]

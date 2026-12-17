@@ -42,14 +42,16 @@ if get_option('tests')
 	hosted_test_suites += [{
 		'name': 'device_manager_group_contexts',
 		'sources': files('test/group_contexts.c', 'src/group_context.c'),
-		'include_directories': [include_directories('../../include'), device_manager_include, identity_manager_include],
+		'include_directories': [include_directories('../../include'), device_manager_include],
+		'dependencies': [identity_manager_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
 	}]
 	hosted_test_suites += [{
 		'name': 'device_manager_catalog',
 		'sources': files('test/catalog.c', 'src/driver.c'),
-		'include_directories': [include_directories('../../include'), device_manager_include, vfs_include],
+		'include_directories': [include_directories('../../include'), device_manager_include],
+		'dependencies': [vfs_protocol_dep],
 		'link_target': 'libyaml',
 		'suites': ['unit', 'userspace'],
 	}]

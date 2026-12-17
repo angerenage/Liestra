@@ -1,4 +1,5 @@
 context_manager_include = include_directories('include')
+context_manager_protocol_dep = declare_dependency(include_directories : context_manager_include)
 
 context_manager_client = static_library('context_manager_client',
 	sources : files('lib/context_manager.c'),
@@ -31,7 +32,8 @@ if get_option('tests')
 	hosted_test_suites += [{
 		'name': 'context_manager_creation',
 		'sources': files('test/creation.c', 'src/server.c'),
-		'include_directories': [include_directories('../../include', 'src'), registry_publication_include],
+		'include_directories': [include_directories('../../include', 'src')],
+		'dependencies': [registry_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
 	}]

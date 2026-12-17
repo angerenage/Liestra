@@ -44,7 +44,8 @@ if get_option('tests')
 			'src/load_plan.c',
 			'lib/program.c',
 		),
-		'include_directories': [include_directories('../../include'), loader_include, include_directories('../context_manager/include')],
+		'include_directories': [include_directories('../../include'), loader_include],
+		'dependencies': [context_manager_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
 	}]

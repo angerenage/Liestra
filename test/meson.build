@@ -2,7 +2,6 @@ test_inc = include_directories('../include')
 userspace_stdio_test_inc = include_directories(
 	'../include/libc',
 	'../userspace/include',
-	'../userspace/programs/vfs/include',
 )
 runtime_heap_test_inc = include_directories('../userspace/include')
 criterion = dependency('criterion', native: true, required: true)
@@ -701,6 +700,7 @@ test_suites = hosted_test_suites + [
 		),
 		'link_with': [],
 		'include_directories': [userspace_stdio_test_inc],
+		'dependencies': [vfs_protocol_dep],
 		'c_args': [
 			'-UBASE_STDLIB_RENAME_ALLOC',
 			'-fno-builtin',
@@ -928,7 +928,7 @@ foreach t : test_suites
 		sources: t['sources'],
 		native: true,
 		include_directories: test_include_directories,
-		dependencies: [criterion, threads],
+		dependencies: [criterion, threads] + t.get('dependencies', []),
 		link_with: test_link_with,
 		link_whole: t.get('link_whole', []),
 		c_args: test_common_c_args + t.get('c_args', []),

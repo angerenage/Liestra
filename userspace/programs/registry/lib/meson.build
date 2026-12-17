@@ -1,4 +1,5 @@
 registry_publication_include = include_directories('../include')
+registry_protocol_dep = declare_dependency(include_directories : registry_publication_include)
 
 registry_publication = static_library('registry_publication',
 	sources : files(

@@ -1,11 +1,6 @@
 userspace_libc_inc = include_directories('../include/libc', '../include', 'include')
 userspace_system_inc = include_directories('../include/libc', '../include', 'include')
-userspace_runtime_inc = include_directories(
-	'../include/libc',
-	'../include',
-	'include',
-	'programs/vfs/include',
-)
+userspace_runtime_inc = include_directories('../include/libc', '../include', 'include')
 userspace_inc = include_directories('../include/libc', '../include', 'include')
 
 userspace_linker_file = meson.current_source_dir() + '/linker.ld'
@@ -124,10 +119,13 @@ userspace_system = static_library('userspace_system',
 	install : false,
 )
 
+subdir('programs/vfs/lib')
+
 userspace_runtime = static_library('userspace_runtime',
 	sources : userspace_runtime_sources,
 	c_args : userspace_c_args,
 	include_directories : userspace_runtime_inc,
+	dependencies : vfs_protocol_dep,
 	pic : false,
 	install : false,
 )
@@ -149,10 +147,10 @@ userspace_link_libs = [
 userspace_programs = []
 
 subdir('programs/registry/lib')
-subdir('programs/vfs')
 userspace_link_libs += vfs_client
 subdir('programs/context_manager')
 subdir('programs/identity_manager')
+subdir('programs/vfs')
 subdir('programs/loader')
 subdir('programs/device_manager')
 subdir('lib/block')
