@@ -7,6 +7,7 @@ Liestra's own license grants do not replace third-party licenses. This inventory
 | Project Nayuki QRCodeGen | MIT | Kernel crash QR codes | `third_party/qrcodegen/qrcodegen.c`, `qrcodegen.h` |
 | Limine protocol header | 0BSD | Kernel boot ABI | `boot/limine/limine.h` |
 | Limine bootloader | BSD-2-Clause and upstream third-party terms | Separate boot executable | `boot/limine/COPYING`, `boot/limine/LICENSE-3RDPARTY.md` (distributed as `3RDPARTY.md`) |
+| Argon2 reference implementation | CC0-1.0 (selected) | Userspace password verification | `third_party/argon2/argon2/LICENSE` |
 | libyaml | MIT | Userspace configuration | `third_party/libyaml/libyaml/License` |
 | Mini-XML | Apache-2.0 | Userspace text input | `third_party/mxml/mxml/LICENSE`, `NOTICE` |
 | utf8proc | MIT and Unicode data terms | Userspace text handling | `third_party/utf8proc/utf8proc/LICENSE.md` |

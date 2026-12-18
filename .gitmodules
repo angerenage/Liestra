@@ -16,3 +16,6 @@
 [submodule "third_party/uacpi/uacpi"]
 	path = third_party/uacpi/uacpi
 	url = https://github.com/uACPI/uACPI.git
+[submodule "third_party/argon2/argon2"]
+	path = third_party/argon2/argon2
+	url = https://github.com/P-H-C/phc-winner-argon2.git
