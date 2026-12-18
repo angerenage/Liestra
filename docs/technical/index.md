@@ -26,6 +26,7 @@ These pages describe the behavior implemented by the current source. They distin
 
 ### Userspace infrastructure
 
+- [Session Manager](userspace/session-manager/index.md) covers session capabilities, authentication frontends, and provisioning.
 - [Runtime and startup overview](userspace/runtime-and-startup.md) introduces executable entry, shared libraries, init, and image membership.
 - [Runtime and client libraries](userspace/runtime/index.md) covers heap state, syscall wrappers, protocol clients, streams, and standard I/O.
 - [Protocol implementation](userspace/protocols/index.md) explains conventions shared by userspace service protocols.
