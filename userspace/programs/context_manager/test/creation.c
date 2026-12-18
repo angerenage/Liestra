@@ -30,7 +30,12 @@ static size_t reply_size;
 static uint64_t unpublished[16];
 static size_t unpublished_count;
 static unsigned child_domain_drops;
-static struct environment_info received_info;
+static uint64_t unused_context, unused_environment;
+static union {
+	struct environment_info environment;
+	struct context_info contexts[2];
+	struct context_manager_create_response created;
+} received;
 
 syscall_status_t process_domain_get_info(cap_id_t cap, struct process_domain_info* out) {
 	*out = (struct process_domain_info){
@@ -93,9 +98,8 @@ _Noreturn void thread_exit(uintptr_t code) {
 struct registry_call_result registry_create_shadow(cap_id_t allocator, enum registry_scope scope,
 		environment_id_t environment, context_id_t context, process_id_t target, cap_id_t anchor, cap_id_t* out) {
 	cr_assert_eq(allocator, ALLOCATOR);
-	cr_assert_eq(scope, REGISTRY_SCOPE_ENVIRONMENT);
 	cr_assert_neq(environment, ENVIRONMENT_ID_INVALID);
-	cr_assert_eq(context, CONTEXT_ID_INVALID);
+	cr_assert_eq(scope, context == CONTEXT_ID_INVALID ? REGISTRY_SCOPE_ENVIRONMENT : REGISTRY_SCOPE_CONTEXT);
 	cr_assert_eq(target, CALLER);
 	cr_assert_neq(anchor, CAP_ID_INVALID);
 	*out = next_grant++;
@@ -106,17 +110,17 @@ syscall_status_t channel_reply(cap_call_id_t call, const void* data, size_t size
 	(void)call;
 	reply_status = status;
 	reply_size = size;
-	if (size == sizeof(received_info)) memcpy(&received_info, data, size);
+	cr_assert_leq(size, sizeof(received));
+	if (size != 0u) memcpy(&received, data, size);
 	return reject_reply ? SYSCALL_STATUS_FAILED : SYSCALL_STATUS_OK;
 }
 
-/* The remaining entry points are not exercised by this dispatcher test. */
 syscall_status_t cap_unpublish_if_unused(channel_id_t endpoint, uint64_t object) {
-	(void)endpoint;
-	(void)object;
-	return SYSCALL_STATUS_FAILED;
+	cr_assert_eq(endpoint, ENDPOINT);
+	return object == unused_context || object == unused_environment ? SYSCALL_STATUS_OK : SYSCALL_STATUS_UNAVAILABLE;
 }
 
+/* The remaining entry points are not exercised by these dispatcher tests. */
 syscall_status_t cap_delegate(cap_id_t cap, process_id_t target, cap_rights_t rights, cap_id_t* out) {
 	(void)cap;
 	(void)target;
@@ -221,17 +225,22 @@ static void create_environment(struct context_manager* manager, cap_id_t cap) {
 	context_manager_dispatch(manager, &call, &req);
 }
 
-static void environment_info(struct context_manager* manager, environment_id_t id) {
-	const struct context_manager_request_header req = {.op = ENVIRONMENT_OP_INFO};
+static void environment_call(struct context_manager* manager, environment_id_t id, cap_id_t cap, const void* req,
+		size_t size, size_t capacity) {
 	const struct cap_request call = {
 		.caller = CALLER,
 		.object_id = id,
-		.cap_id = next_grant++,
-		.rights = CAP_CALL | CAP_READ,
-		.request_size = sizeof(req),
-		.response_capacity = sizeof(received_info),
+		.cap_id = cap,
+		.rights = ENVIRONMENT_FULL_RIGHTS,
+		.request_size = size,
+		.response_capacity = capacity,
 	};
-	context_manager_dispatch(manager, &call, &req);
+	context_manager_dispatch(manager, &call, req);
+}
+
+static void environment_info(struct context_manager* manager, environment_id_t id) {
+	const struct context_manager_request_header req = {.op = ENVIRONMENT_OP_INFO};
+	environment_call(manager, id, next_grant++, &req, sizeof(req), sizeof(received.environment));
 }
 
 Test(context_manager_creation, failed_reply_preserves_environment_list) {
@@ -258,7 +267,7 @@ Test(context_manager_creation, failed_reply_preserves_environment_list) {
 	cr_assert_eq(reply_status, SYSCALL_STATUS_UNAVAILABLE);
 	environment_info(&manager, CONTEXT_MANAGER_HOST_ENVIRONMENT_ID);
 	cr_assert_eq(reply_status, SYSCALL_STATUS_OK);
-	cr_assert_eq(received_info.id, CONTEXT_MANAGER_HOST_ENVIRONMENT_ID);
+	cr_assert_eq(received.environment.id, CONTEXT_MANAGER_HOST_ENVIRONMENT_ID);
 
 	/* Creation must still work after rolling back the rejected reply. */
 	environment_id_t new_id = manager.next_id;
@@ -267,6 +276,112 @@ Test(context_manager_creation, failed_reply_preserves_environment_list) {
 	cr_assert_neq(manager.environments, host);
 	environment_info(&manager, new_id);
 	cr_assert_eq(reply_status, SYSCALL_STATUS_OK);
-	cr_assert_eq(received_info.id, new_id);
+	cr_assert_eq(received.environment.id, new_id);
+	context_manager_destroy(&manager);
+}
+
+static context_id_t create_context(struct context_manager* manager, environment_id_t id, cap_id_t env) {
+	const struct environment_create_context_request req = {
+		.header = {.op = ENVIRONMENT_OP_CREATE_CONTEXT},
+		.default_rights = CONTEXT_DEFAULT_RIGHTS,
+	};
+	context_id_t context = manager->next_id;
+	environment_call(manager, id, env, &req, sizeof(req), sizeof(received.created));
+	cr_assert_eq(reply_status, SYSCALL_STATUS_OK);
+	cr_assert_neq(received.created.capability, CAP_ID_INVALID);
+	cr_assert_neq(received.created.shadow, CAP_ID_INVALID);
+	return context;
+}
+
+static void zero_grants(struct context_manager* manager, uint64_t object) {
+	const struct channel_event event = {.type = CHANNEL_EVENT_CAP_ZERO_GRANTS, .object_id = object};
+	context_manager_handle_event(manager, &event);
+}
+
+Test(context_manager_creation, collects_unused_contexts_and_their_shadows_permanently) {
+	struct context_manager manager = {0};
+	cap_id_t manager_cap, host;
+	cr_assert_eq(context_manager_initialize(&manager, ENDPOINT, ROOT_DOMAIN, CALLER, &manager_cap, &host),
+			SYSCALL_STATUS_OK);
+	manager.self = SELF;
+	manager.pid = CALLER;
+	manager.shadow_allocator = ALLOCATOR;
+	environment_id_t id = CONTEXT_MANAGER_HOST_ENVIRONMENT_ID;
+	context_id_t first = create_context(&manager, id, host);
+	context_id_t second = create_context(&manager, id, host);
+	const struct environment_acquire_context_request acquire = {
+		.header = {.op = ENVIRONMENT_OP_ACQUIRE_CONTEXT},
+		.id = first,
+		.rights = CONTEXT_DEFAULT_RIGHTS,
+	};
+	const struct environment_list_contexts_request list = {
+		.header = {.op = ENVIRONMENT_OP_LIST_CONTEXTS}, .capacity = 2u
+	};
+
+	/* A stale notification can race with a new grant or an admitted call. */
+	zero_grants(&manager, first);
+	environment_info(&manager, id);
+	cr_assert_eq(received.environment.context_count, 2u);
+	cr_assert_eq(unpublished_count, 0u);
+	environment_call(&manager, id, host, &acquire, sizeof(acquire), sizeof(struct context_manager_cap_response));
+	cr_assert_eq(reply_status, SYSCALL_STATUS_OK);
+
+	unused_context = first;
+	zero_grants(&manager, first);
+	zero_grants(&manager, first);
+	cr_assert_eq(unpublished_count, 1u);
+	cr_assert_eq(unpublished[0], first + 1u);
+	environment_info(&manager, id);
+	cr_assert_eq(received.environment.context_count, 1u);
+	environment_call(&manager, id, host, &list, sizeof(list), sizeof(received.contexts));
+	cr_assert_eq(reply_size, sizeof(struct context_info));
+	cr_assert_eq(received.contexts[0].id, second);
+	environment_call(&manager, id, host, &acquire, sizeof(acquire), sizeof(struct context_manager_cap_response));
+	cr_assert_eq(reply_status, SYSCALL_STATUS_UNAVAILABLE);
+
+	unused_context = second;
+	unused_environment = id;
+	zero_grants(&manager, second);
+	environment_info(&manager, id);
+	cr_assert_eq(reply_status, SYSCALL_STATUS_OK);
+	cr_assert_eq(received.environment.context_count, 0u);
+	environment_call(&manager, id, host, &list, sizeof(list), sizeof(received.contexts));
+	cr_assert_eq(reply_size, 0u);
+
+	/* The initial grant can disappear while creation is waiting for the Registry. */
+	unused_context = manager.next_id;
+	const struct environment_create_context_request create = {
+		.header = {.op = ENVIRONMENT_OP_CREATE_CONTEXT},
+		.default_rights = CONTEXT_DEFAULT_RIGHTS,
+	};
+	environment_call(&manager, id, host, &create, sizeof(create), sizeof(received.created));
+	cr_assert_eq(reply_status, SYSCALL_STATUS_FAILED);
+	environment_info(&manager, id);
+	cr_assert_eq(received.environment.context_count, 0u);
+	cr_assert_gt(create_context(&manager, id, host), second);
+	context_manager_destroy(&manager);
+}
+
+Test(context_manager_creation, collects_an_unused_environment_after_its_last_context) {
+	struct context_manager manager = {0};
+	cap_id_t manager_cap, host;
+	cr_assert_eq(context_manager_initialize(&manager, ENDPOINT, ROOT_DOMAIN, CALLER, &manager_cap, &host),
+			SYSCALL_STATUS_OK);
+	manager.self = SELF;
+	manager.pid = CALLER;
+	manager.shadow_allocator = ALLOCATOR;
+	environment_id_t id = manager.next_id;
+	create_environment(&manager, manager_cap);
+	context_id_t context = create_context(&manager, id, received.created.capability);
+	unused_environment = id;
+	zero_grants(&manager, id);
+	environment_info(&manager, id);
+	cr_assert_eq(reply_status, SYSCALL_STATUS_OK);
+	cr_assert_eq(received.environment.context_count, 1u);
+	unused_context = context;
+	zero_grants(&manager, context);
+	cr_assert_eq(child_domain_drops, 1u);
+	environment_info(&manager, id);
+	cr_assert_eq(reply_status, SYSCALL_STATUS_UNAVAILABLE);
 	context_manager_destroy(&manager);
 }

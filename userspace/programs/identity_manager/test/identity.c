@@ -1,4 +1,3 @@
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -39,6 +38,7 @@ static size_t response_size;
 static syscall_status_t response_status;
 static bool reject_reply;
 static cap_id_t last_issued, last_anchor;
+static cap_id_t revoke_during_issue;
 static unsigned collected, busy;
 static struct identity_manager manager;
 static cap_id_t public_cap, admin_cap, binder_cap;
@@ -146,6 +146,7 @@ syscall_status_t context_issue(cap_id_t context, process_id_t manager_pid, cap_i
 	cr_assert_eq(grants[parent].rights, CAP_DERIVE | CAP_DELEGATE);
 	cr_assert_eq(rights & ~CONTEXT_DEFAULT_RIGHTS, 0u);
 	last_issued = *out = make_grant(CM_ENDPOINT, grants[context].object, parent, target, rights);
+	if (revoke_during_issue != CAP_ID_INVALID) revoke_tree(revoke_during_issue);
 	return SYSCALL_STATUS_OK;
 }
 
@@ -182,8 +183,10 @@ syscall_status_t identity_configuration_read_file(const char* path, uint8_t** da
 	"  - {gid: 40, name: virtual, member_of: [50]}\n  - {gid: 50, name: mount, contains: [70]}\n  - {gid: 60, name: "  \
 	"alternate, contains: [50]}\n  - {gid: 70, name: network}\n"
 #define RETIRED "retired_uids: []\nretired_gids: []\n"
-static const char initial[] = "format_version: 1\n" USERS GROUPS_PREFIX
-							  "  - {gid: 30, name: operators, contains: [40]}\n" GROUPS_SUFFIX RETIRED;
+#define INITIAL_POLICY                                                                                                 \
+	"format_version: 1\n" USERS GROUPS_PREFIX "  - {gid: 30, name: operators, contains: [40]}\n" GROUPS_SUFFIX RETIRED
+static const char initial[] = INITIAL_POLICY;
+static const char including_extra[] = INITIAL_POLICY "includes: [extra.yaml]\n";
 static const char no_alternate[] =
 		"format_version: 1\n"
 		"users: [{uid: 1000, name: alice, primary_gid: 10, home: /home/alice, groups: [20]}]\n" GROUPS_PREFIX
@@ -393,6 +396,79 @@ Test(identity_manager, elevation_returns_only_target_and_revokes_transitive_path
 	identity_manager_destroy(&manager);
 }
 
+Test(identity_manager, elevation_checks_the_target_uid_and_group_path) {
+	const char policy[] = "format_version: 1\n"
+						  "users: [{uid: 0, name: root, primary_gid: 10, home: /root},"
+						  " {uid: 1001, name: bob, primary_gid: 10, home: /home/bob}]\n"
+						  "groups: [{gid: 10, name: users}, {gid: 40, name: operators, contains: [50]},"
+						  " {gid: 50, name: mount}]\n" RETIRED;
+	init(policy);
+	cap_id_t source = context(10u), target = context(20u);
+	bind_group(source, 40u);
+	bind_group(target, 50u);
+	cr_assert(live(acquire(source, IDENTITY_OP_ELEVATE, 50u)));
+	bind_user(target, 1001u);
+	cr_assert_eq(acquire(source, IDENTITY_OP_ELEVATE, 50u), CAP_ID_INVALID);
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	bind_user(source, 0u);
+	cr_assert_eq(acquire(source, IDENTITY_OP_ELEVATE, 50u), CAP_ID_INVALID);
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	bind_user(source, IDENTITY_ID_INVALID);
+	bind_user(source, 1001u);
+	cr_assert(live(acquire(source, IDENTITY_OP_ELEVATE, 50u)));
+	bind_group(source, IDENTITY_ID_INVALID);
+	cr_assert_eq(acquire(source, IDENTITY_OP_ELEVATE, 50u), CAP_ID_INVALID);
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, uid_binding_changes_revoke_dependent_elevations) {
+	init(no_alternate);
+	cap_id_t source = context(10u), target = context(20u);
+	bind_group(source, 40u);
+	bind_group(target, 50u);
+	bind_user(source, 1000u);
+	cap_id_t ordinary = acquire(source, IDENTITY_OP_AUTHORIZE, 40u);
+	cap_id_t elevated = acquire(source, IDENTITY_OP_ELEVATE, 50u);
+	cr_assert(live(ordinary));
+	cr_assert(live(elevated));
+	cap_id_t child = make_grant(99u, 1u, elevated, CALLER, CAP_READ);
+	bind_user(target, 1000u);
+	cr_assert(!live(elevated));
+	cr_assert(!live(child));
+
+	elevated = acquire(source, IDENTITY_OP_ELEVATE, 50u);
+	bind_user(target, 1000u);
+	cr_assert(live(elevated));
+	bind_user(source, IDENTITY_ID_INVALID);
+	cr_assert(!live(elevated));
+	bind_user(source, 1000u);
+	elevated = acquire(source, IDENTITY_OP_ELEVATE, 50u);
+	cr_assert(live(elevated));
+	bind_user(target, IDENTITY_ID_INVALID);
+	cr_assert(!live(elevated));
+	cr_assert(live(ordinary));
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, retracts_elevation_if_the_target_uid_proof_is_revoked_during_issue) {
+	init(no_alternate);
+	cap_id_t source = context(10u), target = context(20u), user_grant;
+	bind_group(source, 40u);
+	bind_group(target, 50u);
+	bind_user(source, 1000u);
+	cr_assert_eq(cap_delegate(target, CALLER, CONTEXT_FULL_RIGHTS, &user_grant), SYSCALL_STATUS_OK);
+	bind_user(user_grant, 1000u);
+	revoke_during_issue = user_grant;
+	cr_assert_eq(acquire(source, IDENTITY_OP_ELEVATE, 50u), CAP_ID_INVALID);
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	cr_assert_neq(last_issued, CAP_ID_INVALID);
+	cr_assert(!live(last_issued));
+	cr_assert(!live(last_anchor));
+	cr_assert(live(target));
+	identity_manager_destroy(&manager);
+}
+
 Test(identity_manager, source_revocation_and_target_dissociation_are_selective) {
 	init(initial);
 	cap_id_t source = context(10u), target = context(20u);
@@ -465,9 +541,7 @@ Test(identity_manager, reload_dependencies_preserve_existing_grants) {
 			"format_version: 1\nusers: [{uid: 1001, name: bob, primary_gid: 10, home: /home/bob, groups: [80]}]\n"
 			"groups: [{gid: 80, name: extra, member_of: [50]}]\nincludes: [nested.yaml]\n" RETIRED;
 	nested_configuration = "format_version: 1\nusers: []\ngroups: [{gid: 90, name: nested}]\n" RETIRED;
-	char combined[sizeof(initial) + 32u];
-	snprintf(combined, sizeof(combined), "%s\nincludes: [extra.yaml]\n", initial);
-	cr_assert_eq(reload(combined), SYSCALL_STATUS_OK);
+	cr_assert_eq(reload(including_extra), SYSCALL_STATUS_OK);
 	cr_assert_not_null(identity_policy_user(manager.policy, 1000u));
 	cr_assert_not_null(identity_policy_user(manager.policy, 1001u));
 	cr_assert_not_null(identity_policy_group(manager.policy, 90u));
@@ -506,16 +580,14 @@ Test(identity_manager, invalid_dependencies_leave_policy_and_grants_untouched) {
 	bind_user(source, 1000u);
 	bind_group(target, 50u);
 	cap_id_t elevated = acquire(source, IDENTITY_OP_ELEVATE, 50u);
-	char combined[sizeof(initial) + 32u];
-	snprintf(combined, sizeof(combined), "%s\nincludes: [extra.yaml]\n", initial);
 	dependency_configuration = "format_version: 1\nusers: []\ngroups: []\nincludes: [identities.yaml]\n" RETIRED;
-	cr_assert_eq(reload(combined), SYSCALL_STATUS_BAD_ARGUMENT);
+	cr_assert_eq(reload(including_extra), SYSCALL_STATUS_BAD_ARGUMENT);
 	dependency_configuration = "format_version: 1\nusers: []\ngroups: []\nincludes: [missing.yaml]\n" RETIRED;
-	cr_assert_eq(reload(combined), SYSCALL_STATUS_UNAVAILABLE);
+	cr_assert_eq(reload(including_extra), SYSCALL_STATUS_UNAVAILABLE);
 	dependency_configuration = "format_version: 1\nusers: []\ngroups: [{gid: 10, name: duplicate}]\n" RETIRED;
-	cr_assert_eq(reload(combined), SYSCALL_STATUS_BAD_ARGUMENT);
+	cr_assert_eq(reload(including_extra), SYSCALL_STATUS_BAD_ARGUMENT);
 	dependency_configuration = "format_version: 1\nusers: []\ngroups: []\nincludes: [../escape]\n" RETIRED;
-	cr_assert_eq(reload(combined), SYSCALL_STATUS_BAD_ARGUMENT);
+	cr_assert_eq(reload(including_extra), SYSCALL_STATUS_BAD_ARGUMENT);
 	cr_assert_eq(manager.revision, 1u);
 	cr_assert(live(elevated));
 	identity_manager_destroy(&manager);

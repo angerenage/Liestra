@@ -156,6 +156,7 @@ struct identity_authorize_request {
 	identity_gid_t gid;
 };
 
+/* The source needs a group path to gid. An assigned target UID must match the source UID. */
 struct identity_elevate_request {
 	struct identity_request_header header;
 	cap_id_t source_context;

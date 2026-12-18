@@ -25,7 +25,6 @@ static const struct registry_service_selector manager_selector = {
 struct context_record {
 	struct context_info info;
 	uint64_t shadow_object;
-	bool published;
 	struct context_record* next;
 };
 
@@ -94,31 +93,35 @@ static struct environment_record* find_environment(struct context_manager* manag
 	return NULL;
 }
 
-static struct context_record* find_context(struct environment_record* env, context_id_t id) {
-	for (struct context_record* ctx = env->contexts; ctx != NULL; ctx = ctx->next)
-		if (ctx->info.id == id) return ctx;
-	return NULL;
+static struct context_record** find_context_link(struct environment_record* env, context_id_t id) {
+	struct context_record** cursor = &env->contexts;
+	while (*cursor != NULL && (*cursor)->info.id != id) cursor = &(*cursor)->next;
+	return cursor;
+}
+
+static void remove_context(
+		struct context_manager* manager, struct environment_record* env, struct context_record** cursor) {
+	struct context_record* ctx = *cursor;
+	*cursor = ctx->next;
+	env->info.context_count--;
+	if (ctx->shadow_object != 0u) (void)cap_unpublish(manager->endpoint, ctx->shadow_object);
+	free(ctx);
 }
 
 static void free_environment(struct context_manager* manager, struct environment_record* env) {
 	struct environment_record** cursor = &manager->environments;
 	while (*cursor != NULL && *cursor != env) cursor = &(*cursor)->next;
 	if (*cursor == env) *cursor = env->next;
-	while (env->contexts != NULL) {
-		struct context_record* ctx = env->contexts;
-		env->contexts = ctx->next;
-		if (ctx->shadow_object != 0u) (void)cap_unpublish(manager->endpoint, ctx->shadow_object);
-		free(ctx);
-	}
+
+	while (env->contexts != NULL) remove_context(manager, env, &env->contexts);
+
 	if (env->shadow_object != 0u) (void)cap_unpublish(manager->endpoint, env->shadow_object);
 	if (env->domain != CAP_ID_INVALID && env->domain != manager->root_domain) (void)cap_drop(env->domain);
 	free(env);
 }
 
 static void try_collect_environment(struct context_manager* manager, struct environment_record* env) {
-	if (env->info.id == CONTEXT_MANAGER_HOST_ENVIRONMENT_ID) return;
-	for (struct context_record* ctx = env->contexts; ctx != NULL; ctx = ctx->next)
-		if (ctx->published) return;
+	if (env->info.id == CONTEXT_MANAGER_HOST_ENVIRONMENT_ID || env->contexts != NULL) return;
 	if (cap_unpublish_if_unused(manager->endpoint, env->info.id) != SYSCALL_STATUS_OK) return;
 	free_environment(manager, env);
 }
@@ -235,14 +238,15 @@ static void shadow_creation_worker(const struct shadow_creation_job* job) {
 			job->caller,
 			job->anchor,
 			&response.shadow);
-	/* The dispatcher owns all list mutations, including worker completion. A
-	 * not-yet-replied creation is not exposed by list_contexts(). */
+	/* The catalogue lock keeps the new entry private until the creation reply succeeds. */
 	state_lock();
 	struct context_manager* manager = job->manager;
 	struct environment_record* parent = environment ? NULL : find_environment(manager, env_id);
 	bool valid = false;
 	bool commit = result.status == REGISTRY_STATUS_OK && manager->endpoint == job->endpoint &&
 	              (environment || parent != NULL) && cap_valid(job->anchor, &valid) == SYSCALL_STATUS_OK && valid;
+	/* The dispatcher can receive the last-grant notification while the Registry call is in progress. */
+	if (commit && !environment && cap_unpublish_if_unused(job->endpoint, ctx_id) == SYSCALL_STATUS_OK) commit = false;
 	if (commit) {
 		if (environment) {
 			job->environment->next = manager->environments;
@@ -376,7 +380,6 @@ static void create_context(struct context_manager* manager, struct environment_r
 		reply(call, status);
 		return;
 	}
-	ctx->published = true;
 	status = start_shadow_creation(manager, call, grant, NULL, ctx, env->info.id);
 	if (status != SYSCALL_STATUS_OK) {
 		(void)cap_unpublish(manager->endpoint, ctx->info.id);
@@ -422,7 +425,7 @@ static void acquire_context(struct context_manager* manager, struct environment_
 		reply(call, SYSCALL_STATUS_BAD_ARGUMENT);
 		return;
 	}
-	struct context_record* ctx = find_context(env, req.id);
+	struct context_record* ctx = *find_context_link(env, req.id);
 	if (ctx == NULL) {
 		reply(call, SYSCALL_STATUS_UNAVAILABLE);
 		return;
@@ -433,7 +436,6 @@ static void acquire_context(struct context_manager* manager, struct environment_
 		reply(call, status);
 		return;
 	}
-	ctx->published = true;
 	if (!reply_grant(call, grant)) (void)cap_revoke(grant, 0u);
 }
 
@@ -540,8 +542,8 @@ void context_manager_dispatch(struct context_manager* manager, const struct cap_
 		return;
 	}
 	for (env = manager->environments; env != NULL; env = env->next) {
-		struct context_record* ctx = find_context(env, call->object_id);
-		if (ctx == NULL || !ctx->published) continue;
+		struct context_record* ctx = *find_context_link(env, call->object_id);
+		if (ctx == NULL) continue;
 		if (header.op == CONTEXT_OP_ISSUE) issue_context(manager, ctx, call, data);
 		else if (header.op != CONTEXT_OP_INFO) reply(call, SYSCALL_STATUS_BAD_ARGUMENT);
 		else if (require(call, CAP_READ, sizeof(header), sizeof(ctx->info)))
@@ -553,16 +555,18 @@ void context_manager_dispatch(struct context_manager* manager, const struct cap_
 
 void context_manager_handle_event(struct context_manager* manager, const struct channel_event* event) {
 	if (manager == NULL || event == NULL || event->type != CHANNEL_EVENT_CAP_ZERO_GRANTS) return;
+
 	struct environment_record* env = find_environment(manager, event->object_id);
 	if (env != NULL) {
 		try_collect_environment(manager, env);
 		return;
 	}
+
 	for (env = manager->environments; env != NULL; env = env->next) {
-		struct context_record* ctx = find_context(env, event->object_id);
-		if (ctx == NULL || !ctx->published) continue;
-		if (cap_unpublish_if_unused(manager->endpoint, ctx->info.id) == SYSCALL_STATUS_OK) {
-			ctx->published = false;
+		struct context_record** cursor = find_context_link(env, event->object_id);
+		if (*cursor == NULL) continue;
+		if (cap_unpublish_if_unused(manager->endpoint, event->object_id) == SYSCALL_STATUS_OK) {
+			remove_context(manager, env, cursor);
 			try_collect_environment(manager, env);
 		}
 		return;
@@ -577,7 +581,7 @@ void context_manager_destroy(struct context_manager* manager) {
 	while (manager->environments != NULL) {
 		struct environment_record* env = manager->environments;
 		for (struct context_record* ctx = env->contexts; ctx != NULL; ctx = ctx->next)
-			if (ctx->published) (void)cap_unpublish(manager->endpoint, ctx->info.id);
+			(void)cap_unpublish(manager->endpoint, ctx->info.id);
 		(void)cap_unpublish(manager->endpoint, env->info.id);
 		free_environment(manager, env);
 	}

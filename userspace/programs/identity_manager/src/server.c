@@ -23,6 +23,7 @@ struct identity_authorization {
 	uint64_t object;
 	cap_id_t anchor;
 	context_id_t source, target;
+	bool same_user_elevation;
 	struct identity_path path;
 	struct identity_authorization* next;
 };
@@ -98,10 +99,10 @@ static void clear_binding(struct identity_manager* m, struct identity_context_re
 	struct identity_authorization** cursor = &m->authorizations;
 	while (*cursor != NULL) {
 		struct identity_authorization* a = *cursor;
-		bool source = a->source == c->info.context &&
-		              (user ? a->path.uid != IDENTITY_ID_INVALID : a->path.identity_gid != IDENTITY_ID_INVALID);
-		bool target = !user && a->target == c->info.context;
-		if (source || target) remove_authorization(m, cursor);
+		bool uses_binding = user ? (a->same_user_elevation || a->path.uid != IDENTITY_ID_INVALID)
+		                         : a->path.identity_gid != IDENTITY_ID_INVALID;
+		if ((a->source == c->info.context && uses_binding) || a->target == c->info.context)
+			remove_authorization(m, cursor);
 		else cursor = &a->next;
 	}
 	cap_id_t* proof = user ? &c->user_proof : &c->group_proof;
@@ -261,6 +262,14 @@ done:
 	(void)reply(call, NULL, 0u, status);
 }
 
+static bool elevation_target_valid(struct identity_manager* m, const struct identity_context_record* source,
+		const struct identity_context_record* target) {
+	if (!grant_valid(m, target->group_proof, IDENTITY_CONTEXT_ADMIN_RIGHTS)) return false;
+	if (target->info.uid == IDENTITY_ID_INVALID) return true;
+	return source->info.uid == target->info.uid && grant_valid(m, source->user_proof, IDENTITY_CONTEXT_ADMIN_RIGHTS) &&
+	       grant_valid(m, target->user_proof, IDENTITY_CONTEXT_ADMIN_RIGHTS);
+}
+
 static void authorize(struct identity_manager* m, const struct cap_request* call, const void* data, bool elevation) {
 	cap_id_t proof;
 	identity_uid_t uid = IDENTITY_ID_INVALID;
@@ -306,7 +315,7 @@ static void authorize(struct identity_manager* m, const struct cap_request* call
 			goto done;
 		}
 		target = find_group_context(m, gid);
-		if (target == NULL || target == source) goto done;
+		if (target == NULL || target == source || !elevation_target_valid(m, source, target)) goto done;
 	}
 
 	/* No cache or sharing by context ID. Collect idle anchors before the
@@ -333,6 +342,7 @@ static void authorize(struct identity_manager* m, const struct cap_request* call
 	}
 	a->source = info.id;
 	a->target = target == NULL ? CONTEXT_ID_INVALID : target->info.context;
+	a->same_user_elevation = target != NULL && target->info.uid != IDENTITY_ID_INVALID;
 	status = cap_publish(m->endpoint, a->object, m->pid, ANCHOR_RIGHTS, proof, &a->anchor);
 	if (status != SYSCALL_STATUS_OK) goto done;
 
@@ -350,7 +360,7 @@ static void authorize(struct identity_manager* m, const struct cap_request* call
 	cap_id_t identity_proof = a->path.uid != IDENTITY_ID_INVALID ? source->user_proof : source->group_proof;
 	if (!grant_valid(m, proof, IDENTITY_CONTEXT_SOURCE_RIGHTS) || !grant_valid(m, a->anchor, ANCHOR_RIGHTS) ||
 			!grant_valid(m, identity_proof, IDENTITY_CONTEXT_ADMIN_RIGHTS) ||
-			(target != NULL && !grant_valid(m, target->group_proof, IDENTITY_CONTEXT_ADMIN_RIGHTS))) {
+			(target != NULL && !elevation_target_valid(m, source, target))) {
 		status = SYSCALL_STATUS_DENIED;
 		goto done;
 	}

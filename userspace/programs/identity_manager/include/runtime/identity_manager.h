@@ -52,7 +52,7 @@ syscall_status_t identity_set_group(cap_id_t binder, cap_id_t context, identity_
 syscall_status_t identity_authorize(
 		cap_id_t manager, cap_id_t source, identity_uid_t uid, identity_gid_t gid, cap_id_t* out);
 
-/* Issues the target group's context rights under a derived lifetime grant. */
+/* Obtains the target group's context under the source grant. An assigned target UID must match the source UID. */
 syscall_status_t identity_elevate(
 		cap_id_t manager, cap_id_t source, identity_gid_t gid, cap_rights_t rights, cap_id_t* out);
 

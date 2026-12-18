@@ -2,16 +2,17 @@
 
 `context_manager.elf` is a userspace capability provider. It depends on the registry for public service discovery, but not on a mounted filesystem or the kernel knowing about contexts. The protocol is defined in `userspace/include/protocol/context_manager.h` and its direct-call helpers in the Context Manager client library.
 
-The registry identity is `system/context-manager@1.0/default`. The server advertises itself with `CONTEXT_MANAGER_CLIENT_RIGHTS` (`CAP_CALL`). It creates a separate source grant with `CAP_CALL | CAP_DELEGATE`, so neither the registry nor its ordinary clients receive administrative rights. The initial administrative operations still require the direct bootstrap grants, public elevation operations are outside the current protocol.
+The registry identity is `system/context-manager@1.0/default`. The server advertises `CONTEXT_MANAGER_CLIENT_RIGHTS` (`CAP_CALL`) through a separate source grant with `CAP_CALL | CAP_DELEGATE`. Init receives the administrative grants at bootstrap.
 
 ## Bootstrap contract
 
-The program is a boot module supervised by init immediately after the registry starts. Its entry point takes init's PID as its single argument, the standard runtime registry capability, and two application capabilities, in the order defined by `enum context_manager_startup_capability`:
+Init launches the boot module after the registry starts. Its entry point takes init's PID as its single argument. In addition to the runtime registry capability, init supplies three application capabilities in the order defined by `enum context_manager_startup_capability`.
 
-- the full capability on the kernel root process domain;
-- a Signal capability with send rights for the startup handshake.
+1. The kernel root process domain with `PROCESS_DOMAIN_FULL_RIGHTS`.
+2. The ready Signal with `CAP_SIGNAL`.
+3. The registry shadow allocator with `CAP_CALL | CAP_ALLOCATE`.
 
-The manager verifies that the supplied domain describes an active root. It publishes a manager grant and a separate Host environment grant directly to init. It then advertises its restricted public service, drops the temporary local advertisement grant, and sends the two administrative IDs in ready message arguments zero and one. Init verifies the Signal sender, installs a trusted provider reference in the registry, creates the initial Host context, installs it as its own runtime context, and retains both administrative grants in `init_state`. The registry and context manager bootstrap before this context exists. Later programs inherit it through their startup records unless the caller supplies a different context. If advertisement or ready delivery fails, startup aborts and the server unpublishes its objects. The registry retires the advertisement when its grant becomes invalid or its owner exits, the Context Manager must not synchronously call back into the registry during shutdown.
+The manager verifies that the supplied domain is an active root and publishes the manager and Host environment grants to init. It allocates the Host shadow authority and advertises the public service. The ready Signal carries the manager, Host environment and Host shadow capabilities in arguments zero through two. Init verifies the sender, registers the trusted provider, creates its initial Host context and installs it as its runtime context. Later programs inherit it through their startup records unless the caller supplies another context. If startup fails, the manager unpublishes its objects. The registry retires the advertisement when its grant becomes invalid or its owner exits.
 
 ## Objects and authority
 
@@ -27,19 +28,20 @@ All operations require `CAP_CALL` in addition to the following rights:
 | Environment | Acquire existing context | `CAP_MANAGE`, `CAP_DERIVE` |
 | Environment | Acquire associated domain | `CAP_MANAGE` |
 | Context | Read info | `CAP_READ` |
+| Context | Issue a grant under a supplied parent | `CAP_MANAGE`, `CAP_DELEGATE` |
 
-Creation returns full rights on the newly created object, not on its parent. A context has immutable identity, an environment ID, an optional name, and a configurable default grant mask. The loader client uses this mask to select rights for the child. Direct loader callers may select another mask that their context grant allows. The child runtime installs the delegated grant from `process_startup_info`. An environment administrator can acquire an existing context with any mask within `CONTEXT_FULL_RIGHTS`. Domain acquisition delegates only the requested subset of `PROCESS_DOMAIN_FULL_RIGHTS` from the environment's retained kernel grant. It is intentionally an independent authority: a domain is not a context.
+Creation returns the new object's full grant and its shadow authority. A context has an immutable ID, an environment ID, an optional name and a default grant mask. The loader client uses this mask to select rights for the child. Direct loader callers may select another mask that their context grant allows. The child runtime installs the delegated grant from `process_startup_info`. An environment administrator can acquire a context with any mask within `CONTEXT_FULL_RIGHTS`. Domain acquisition delegates the requested subset of `PROCESS_DOMAIN_FULL_RIGHTS` from the environment's retained kernel grant.
 
-Context publication uses the precise environment grant from the authenticated call envelope as its parent, with `CAP_DERIVE` required by the kernel. No independent root grant is kept for contexts. Revoking an environment grant removes context grants derived from that branch and their descendants, without revoking context grants issued through another branch. Reducing rights does not propagate across the lifetime-only link. An ID in a request does not confer any authority: a context can be acquired by ID only within the environment addressed by the calling grant.
+Creation and acquisition use the environment grant from the authenticated call envelope as the parent of the context grant. Revoking that branch revokes its descendants. Rights reductions stop at a lifetime-only link. Acquisition by ID is scoped to the environment addressed by the calling grant. `CONTEXT_OP_ISSUE` uses the caller's directly delegated lifetime parent to issue ordinary context rights to a target process.
 
 ## Lifetime
 
-Zero-grant events are processed on the same thread as calls. Context routing objects are conditionally unpublished when unused (no grants or admitted calls), but their metadata remains in the environment. The environment administrator can acquire the same context again. An ordinary environment is collected when its routing object is unused and none of its contexts still has a published routing object. Host is retained for the manager's lifetime. IDs do not change when a context is reacquired.
+The dispatcher handles zero-grant events under the same catalogue lock used for lookup and creation. Before removing a context, it calls `cap_unpublish_if_unused()` to check atomically that the routing object has no grants or admitted calls. This check also covers a grant acquired after the event was queued.
 
-Dropping an environment or context grant is not equivalent to revoking its subtree, delegated and derived descendants survive according to the kernel capability model. Collecting an environment releases the manager's domain grant but does not terminate processes or revoke other domain grants. Domain termination is an explicit kernel operation. User/session policies that tie these lifetimes together are outside this first implementation.
+When unpublication succeeds, the manager unpublishes the shadow anchor, removes the context from its environment and decrements `environment_info.context_count`. `LIST_CONTEXTS` enumerates the remaining entries. `ACQUIRE_CONTEXT` returns `SYSCALL_STATUS_UNAVAILABLE` for an ID absent from that environment.
 
-Creation and acquisition validate request lengths and response capacity before mutating state. Failed publication or reply rolls back newly created objects or grants, an unsuccessful acquisition does not destroy an existing context. The server does not block waiting for a domain to terminate.
+The Host environment lives until shutdown. The manager collects another environment when its context list is empty and its routing object has no grants or admitted calls. Collection releases the manager's domain grant. Other domain grants and running processes retain their own lifetimes. Terminating the domain requires an explicit kernel operation.
 
-## Deferred work
+Dropping a grant preserves its delegated and derived descendants. The Identity Manager also holds a context grant for the lifetime of each [UID or GID association](../identity-manager/index.md).
 
-Credentials (UIDs, GIDs and supplementary groups), account and session storage, elevation policy, authentication, and environment-specific registry visibility are not implemented. No process membership or context state is added to the kernel. Context deletion while its environment is live is also not defined in this initial protocol.
+Creation and acquisition validate the request size and response capacity before changing the catalogue. If publication or reply fails, the manager rolls back the objects or grants created for that call.

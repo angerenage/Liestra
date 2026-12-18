@@ -19,7 +19,7 @@ syscall_status_t environment_create_context(
 syscall_status_t environment_list_contexts(
 		cap_id_t environment, size_t offset, struct context_info* out, size_t capacity, size_t* returned);
 
-/* Acquires a context capability with the requested rights. */
+/* Acquires the context by ID. Returns UNAVAILABLE if the ID is absent from the environment. */
 syscall_status_t environment_acquire_context(cap_id_t environment, context_id_t id, cap_rights_t rights, cap_id_t* out);
 
 /* Acquires a process-domain capability for an environment. */

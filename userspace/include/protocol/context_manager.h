@@ -8,9 +8,9 @@
  * are associated with a kernel process domain.
  *
  * Contexts represent identities and authorities independently
- * of process membership. Context grants are derived from
- * environment grants, establishing a lifetime dependency
- * without inheriting their rights.
+ * of process membership. Creating or acquiring a context derives a grant
+ * from the calling environment grant. The manager removes the catalogue
+ * entry and shadow anchor once the context has no grants or admitted calls.
  *
  * Access to environments and contexts is controlled exclusively
  * through capabilities. Object identifiers do not confer authority.

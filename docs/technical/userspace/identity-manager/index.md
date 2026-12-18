@@ -2,7 +2,7 @@
 
 The Identity Manager implements persistent identity and group policy above the Context Manager. The kernel knows neither UIDs nor GIDs. UID/GID zero has no implicit privilege. Context IDs remain runtime identifiers and do not identify a persistent account.
 
-Init launches the Host instance before the device manager, and the manager advertises its public service. The VFS, loader and session manager do not yet use identity policy. Its public protocol is in `userspace/include/protocol/identity_manager.h`, the direct-call client library is in `userspace/programs/identity_manager/include/runtime/identity_manager.h`.
+Init launches the Host instance before the device manager, and the manager advertises its public service. Its public protocol is in `userspace/include/protocol/identity_manager.h`. The direct-call client library is in `userspace/programs/identity_manager/include/runtime/identity_manager.h`.
 
 ## Persistent policy
 
@@ -52,17 +52,17 @@ Names are labels, IDs survive renames. Removing an identity does not retire its 
 
 The manager reads and validates the entire graph before installing it. A missing or invalid file leaves the active policy and grants unchanged. Identities with the same numeric IDs retain their context associations. Grants remain valid when their authorization paths still exist, removing an identity or changing relationships can revoke affected grants. Files are read individually, so administrators must coordinate updates if a consistent set of multiple files is needed.
 
-Administrators should replace the configuration file atomically, rather than edit it in place during reload. The VFS service must remain usable without calling back into the Identity Manager when VFS permission enforcement is introduced. At present the VFS does not call it. If that changes, a non-reentrant acquisition path or a worker must be provided before connecting those components.
+Replacing a configuration file atomically allows the manager to read a complete version of that file. Reload runs on the dispatcher, so VFS reads of the catalogue must be able to complete while the Identity Manager is waiting for them.
 
 ## Authorities and associations
 
-Bootstrap receives three distinct root capabilities: PUBLIC for catalogue queries and policy-based acquisition, ADMIN for reload and unrestricted context listing, and BINDER for identity association. Possession of a UID or GID never confers BINDER authority. The bootstrap, supervisor, and eventual session manager decide who receives it. This first implementation has one trusted binder authority for the namespace, not per-account binder grants.
+Init receives three root capabilities. PUBLIC supports catalogue queries and policy-based acquisition. ADMIN supports reload and unrestricted context listing. BINDER controls identity associations throughout the namespace.
 
-`SET_USER` and `SET_GROUP` require BINDER with `CAP_WRITE` and a directly delegated administrative proof on the context. A context may be associated with one UID and one GID, or neither. An account may be associated with multiple contexts, a GID may be associated with only one context. A competing GID association is logged and denied. An existing association cannot be silently replaced: explicitly clear it with INVALID before reassignment. Bind identities before sharing the context. A trusted binder is responsible for not changing the identity of contexts already shared with untrusted holders. When both UID and GID are present, their ordinary group memberships form a union, elevation into such a context gives access to its full assigned identity. Credential-based authentication is deferred.
+`SET_USER` and `SET_GROUP` require BINDER with `CAP_WRITE` and a directly delegated administrative proof on the context. A context can have one UID and one GID, each optional. An account can be associated with multiple contexts. A GID identifies at most one context per manager. To reassign an identity, the binder clears the existing association with INVALID before setting a new one. Processes holding the context observe its assigned identities, so the binder establishes those associations before sharing it. When both UID and GID are present, their ordinary group memberships form a union.
 
 At Identity Manager startup, init associates the initial context with `root`. Other groups do not automatically receive contexts, and a context need not be associated with a group.
 
-The manager retains a context proof for each association and a small internal guard object derived from that proof to observe full revocation. A normal drop by the original owner is not revocation. A revoked proof or removed identity clears the association and revokes its dependent authorization paths. Deleting an account does not terminate processes or destroy contexts, those are the responsibility of the future session manager.
+The manager retains a context proof for each association and derives a guard object from that proof to observe full revocation. Dropping the original grant preserves the delegated proof. Revoking the proof or removing the identity clears the association and revokes its dependent authorization paths. Context collection follows the Context Manager's grant and call lifetime rules.
 
 ## Protocol
 
@@ -89,7 +89,9 @@ Both acquisition operations validate the exact delegated context proof, includin
 
 The manager publishes a unique internal object beneath the supplied proof, retaining an anchor with CAP_DERIVE | CAP_DELEGATE. AUTHORIZE delegates only CAP_DERIVE to the resource provider. It has no call, read, delegate or peer right and exposes no authorization protocol. A provider requests an appropriate UID/GID authorization itself, then uses the returned grant as a lifetime parent for its resource and drops the temporary grant.
 
-ELEVATE uses the same anchor internally, requesting CONTEXT_OP_ISSUE from the Context Manager. Only the resulting ordinary context grant is returned to the client. The Context Manager requires CAP_MANAGE | CAP_DELEGATE on the target and a directly delegated foreign lifetime parent. The requested mask is limited by the target's default mask, the caller's grant and ordinary context rights. No administrative or peer right is returned by elevation.
+`ELEVATE` requires a group path from the source to the target GID. If the target context has a UID, the source must have that same UID. A different or unassigned source UID gives `SYSCALL_STATUS_DENIED`. If the target has no UID, the group path suffices. The manager checks the binding proofs before delivering the grant.
+
+The manager passes the anchor to `CONTEXT_OP_ISSUE` and returns the resulting context grant to the caller. The Context Manager requires `CAP_MANAGE | CAP_DELEGATE` on the target and a directly delegated lifetime parent. The requested rights must fit the target's default mask, the calling grant and `CONTEXT_DEFAULT_RIGHTS`.
 
 ```
 exact source context grant
@@ -100,6 +102,8 @@ exact source context grant
 
 If a policy path becomes invalid, the manager unpublishes the anchor object before acknowledging the reload or explicit association removal. All transitive descendants are revoked by the kernel. A surviving alternate policy path permits a new acquisition but does not repair the old one. Source-grant revocation is automatically propagated by the kernel. The separate target-association proof is a second dependency, its external revocation is observed through lifecycle events or subsequent dispatch, not atomically joined to the source by a multi-parent kernel edge. Calls already admitted by the kernel are not cancelled by ordinary grant revocation.
 
+Setting or clearing a target's UID revokes elevation anchors into that context. Setting the same UID preserves the binding. An elevation into a context with an assigned UID also depends on the source's UID binding, even when its GID supplies the group path.
+
 The manager collects unused anchors with `cap_revoke_if_unused()`. A grant with any descendant returns UNAVAILABLE and remains intact, including when the last temporary same-object handle has been dropped and foreign-resource children have been reparented to the anchor. Once a conditional revocation succeeds, the routing object is unpublished and the record freed. Collection is lazy on acquisition, lifecycle events and reload, not a timed sweep. There is no RELEASE_AUTHORIZATION operation. Failed acquisition delivery unpublishes the anchor immediately. The current kernel destroys a process's owned channels before dropping its local grants, a manager crash therefore revokes its own authorization objects and foreign descendants during structural teardown, instead of splicing them around a dropped anchor. The bounds on retained authorizations (2048) and associations (1024) are implementation limits, dead anchors are reclaimed before refusing an acquisition at the limit.
 
 ## Startup and provisioning
@@ -108,4 +112,4 @@ The manager collects unused anchors with `cap_revoke_if_unused()`. A grant with 
 
 Init starts the manager from a boot module after bootfs is mounted, before the device manager. The manager loads the path supplied by init before it advertises `system/identity-manager@1.0/default` using only PUBLIC rights and signals readiness. Init supplies `boot/boot_identities.yaml`, checks the Signal sender and environment, then binds the initial context to the `root` group. VFS discovers the configured identity manager through the registry and binds its own context to the `mount` group using a binder grant delegated temporarily by init. A failed initial load or binding causes manager startup to be retried. Init retains the three ready grants, supervises the process, and rebinds the initial context after a restart. After the root pivot and configured mounts are ready, init reloads `etc/identities.yaml`. This file includes `boot/boot_identities.yaml`, preserving the root and mount identities while adding any configured users and groups. Init repeats the reload after an identity manager restart or a configured mount change. A failed reload leaves the existing policy active and stops startup.
 
-The startup wait is bounded to approximately ten seconds, and normal initialization failure sends an invalid ready payload. On exit, init clears the retained handles and restarts dependent services. Configuration paths resolve against the current VFS root, including after root rotation. The device manager uses identity policy when a driver catalog requests group contexts. Initial-user assignment, credential storage, password verification, session creation and per-account binder delegation are deferred.
+The startup wait is bounded to approximately ten seconds, and normal initialization failure sends an invalid ready payload. On exit, init clears the retained handles and restarts dependent services. Configuration paths resolve against the current VFS root, including after root rotation. The device manager uses identity policy when a driver catalog requests group contexts.
