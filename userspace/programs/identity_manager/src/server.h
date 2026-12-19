@@ -7,6 +7,7 @@
 
 #define IDENTITY_MAX_CONTEXTS 1024u
 #define IDENTITY_MAX_AUTHORIZATIONS 2048u
+#define IDENTITY_MAX_AUTH_WORKERS 8u
 
 struct identity_context_record;
 struct identity_authorization;
@@ -17,12 +18,16 @@ struct identity_manager {
 	process_id_t context_provider_pid;
 	cap_id_t self;
 	cap_id_t context_provider;
+	cap_id_t authenticator;
 	environment_id_t environment;
 	uint64_t next_object, revision;
+	uint64_t authenticator_generation;
 	struct identity_policy* policy;
 	struct identity_context_record* contexts;
 	struct identity_authorization* authorizations;
 	size_t context_count, authorization_count;
+	size_t authentication_workers;
+	bool state_locked, shutting_down;
 };
 
 /* Initializes the manager and publishes its public, admin, and binder grants.

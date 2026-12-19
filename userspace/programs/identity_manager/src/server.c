@@ -6,11 +6,15 @@
 #include <system/capability.h>
 #include <system/channel.h>
 #include <system/process.h>
+#include <system/thread.h>
 #include <runtime/context_manager.h>
+#include <runtime/session_manager.h>
 
 #include "configuration.h"
 
 #define ANCHOR_RIGHTS ((cap_rights_t)(CAP_DERIVE | CAP_DELEGATE))
+
+_Static_assert(IDENTITY_AUTHENTICATOR_RIGHTS == SESSION_AUTHENTICATOR_RIGHTS, "authenticator rights must match");
 
 struct identity_context_record {
 	struct identity_context_info info;
@@ -23,10 +27,30 @@ struct identity_authorization {
 	uint64_t object;
 	cap_id_t anchor;
 	context_id_t source, target;
-	bool same_user_elevation;
+	bool target_has_uid;
 	struct identity_path path;
 	struct identity_authorization* next;
 };
+
+struct identity_elevation_job {
+	struct identity_manager* manager;
+	struct cap_request call;
+	struct identity_elevate_request request;
+	struct identity_context_info source;
+	struct identity_context_info target;
+	cap_id_t source_user_proof, source_group_proof;
+	cap_id_t target_user_proof, target_group_proof;
+	cap_id_t authenticator;
+	uint64_t authenticator_generation;
+};
+
+static void state_lock(struct identity_manager* manager) {
+	while (__atomic_test_and_set(&manager->state_locked, __ATOMIC_ACQUIRE)) __asm__ volatile("" ::: "memory");
+}
+
+static void state_unlock(struct identity_manager* manager) {
+	__atomic_clear(&manager->state_locked, __ATOMIC_RELEASE);
+}
 
 static bool reply(const struct cap_request* call, const void* data, size_t size, syscall_status_t status) {
 	return channel_reply(call->call_id, data, size, status) == SYSCALL_STATUS_OK;
@@ -59,13 +83,15 @@ static bool grant_valid(struct identity_manager* m, cap_id_t cap, cap_rights_t r
 }
 
 static syscall_status_t resolve_context(struct identity_manager* m, const struct cap_request* call, cap_id_t proof,
-		cap_rights_t rights, struct context_info* out) {
+		cap_rights_t rights, struct context_info* out, bool owned) {
 	bool valid = false;
 	if (proof == CAP_ID_INVALID ||
 			process_validate_delegated_capability(m->self, proof, rights, call->caller, m->context_provider, &valid) !=
 					SYSCALL_STATUS_OK ||
-			!valid)
+			!valid) {
+		if (owned && proof != CAP_ID_INVALID) (void)cap_drop(proof);
 		return SYSCALL_STATUS_DENIED;
+	}
 	if (context_get_info(proof, out) != SYSCALL_STATUS_OK || out->id == CONTEXT_ID_INVALID ||
 			out->environment_id != m->environment || !grant_valid(m, proof, rights)) {
 		(void)cap_drop(proof);
@@ -99,7 +125,7 @@ static void clear_binding(struct identity_manager* m, struct identity_context_re
 	struct identity_authorization** cursor = &m->authorizations;
 	while (*cursor != NULL) {
 		struct identity_authorization* a = *cursor;
-		bool uses_binding = user ? (a->same_user_elevation || a->path.uid != IDENTITY_ID_INVALID)
+		bool uses_binding = user ? (a->target_has_uid || a->path.uid != IDENTITY_ID_INVALID)
 		                         : a->path.identity_gid != IDENTITY_ID_INVALID;
 		if ((a->source == c->info.context && uses_binding) || a->target == c->info.context)
 			remove_authorization(m, cursor);
@@ -155,7 +181,7 @@ static void get_context(struct identity_manager* m, const struct cap_request* ca
 	if (!require(call, CAP_READ, sizeof(req), sizeof(struct identity_context_info))) return;
 
 	memcpy(&req, data, sizeof(req));
-	syscall_status_t status = resolve_context(m, call, req.context, IDENTITY_CONTEXT_PROOF_RIGHTS, &info);
+	syscall_status_t status = resolve_context(m, call, req.context, IDENTITY_CONTEXT_PROOF_RIGHTS, &info, false);
 	if (status != SYSCALL_STATUS_OK) {
 		fail(call, status);
 		return;
@@ -175,7 +201,7 @@ static void set_binding(struct identity_manager* m, const struct cap_request* ca
 	if (!require(call, CAP_WRITE, sizeof(req), 0u)) return;
 
 	memcpy(&req, data, sizeof(req));
-	syscall_status_t status = resolve_context(m, call, req.context, IDENTITY_CONTEXT_ADMIN_RIGHTS, &info);
+	syscall_status_t status = resolve_context(m, call, req.context, IDENTITY_CONTEXT_ADMIN_RIGHTS, &info, false);
 	if (status != SYSCALL_STATUS_OK) {
 		fail(call, status);
 		return;
@@ -266,19 +292,68 @@ static bool elevation_target_valid(struct identity_manager* m, const struct iden
 		const struct identity_context_record* target) {
 	if (!grant_valid(m, target->group_proof, IDENTITY_CONTEXT_ADMIN_RIGHTS)) return false;
 	if (target->info.uid == IDENTITY_ID_INVALID) return true;
-	return source->info.uid == target->info.uid && grant_valid(m, source->user_proof, IDENTITY_CONTEXT_ADMIN_RIGHTS) &&
-	       grant_valid(m, target->user_proof, IDENTITY_CONTEXT_ADMIN_RIGHTS);
+	if (!grant_valid(m, target->user_proof, IDENTITY_CONTEXT_ADMIN_RIGHTS)) return false;
+	return source->info.uid == IDENTITY_ID_INVALID || grant_valid(m, source->user_proof, IDENTITY_CONTEXT_ADMIN_RIGHTS);
 }
 
-static void authorize(struct identity_manager* m, const struct cap_request* call, const void* data, bool elevation) {
+static bool elevation_snapshot_valid(struct identity_manager* m, const struct identity_elevation_job* job,
+		const struct identity_context_record* source, const struct identity_context_record* target) {
+	return source != NULL && target != NULL && source->info.context == job->source.context &&
+	       source->info.uid == job->source.uid && source->info.gid == job->source.gid &&
+	       target->info.context == job->target.context && target->info.uid == job->target.uid &&
+	       target->info.gid == job->target.gid && source->user_proof == job->source_user_proof &&
+	       source->group_proof == job->source_group_proof && target->user_proof == job->target_user_proof &&
+	       target->group_proof == job->target_group_proof && m->authenticator == job->authenticator &&
+	       m->authenticator_generation == job->authenticator_generation &&
+	       grant_valid(m, job->authenticator, IDENTITY_AUTHENTICATOR_RIGHTS);
+}
+
+static void authentication_worker(const struct identity_elevation_job* job);
+
+static syscall_status_t start_authentication(struct identity_manager* m, const struct cap_request* call,
+		const struct identity_elevate_request* request, const struct identity_context_record* source,
+		const struct identity_context_record* target) {
+	if (!grant_valid(m, m->authenticator, IDENTITY_AUTHENTICATOR_RIGHTS)) return SYSCALL_STATUS_DENIED;
+	if (m->authentication_workers == IDENTITY_MAX_AUTH_WORKERS) return SYSCALL_STATUS_UNAVAILABLE;
+
+	struct identity_elevation_job job = {
+		.manager = m,
+		.call = *call,
+		.request = *request,
+		.source = source->info,
+		.target = target->info,
+		.source_user_proof = source->user_proof,
+		.source_group_proof = source->group_proof,
+		.target_user_proof = target->user_proof,
+		.target_group_proof = target->group_proof,
+		.authenticator = m->authenticator,
+		.authenticator_generation = m->authenticator_generation,
+	};
+	/* Only the envelope values are used after the dispatcher's buffer is reused. */
+	job.call.request = NULL;
+	job.call.response = NULL;
+	m->authentication_workers++;
+	syscall_status_t status =
+			process_spawn_detached_thread(m->self, (uintptr_t)authentication_worker, &job, sizeof(job), NULL, 0u);
+	if (status != SYSCALL_STATUS_OK) {
+		m->authentication_workers--;
+		return SYSCALL_STATUS_FAILED;
+	}
+	return SYSCALL_STATUS_OK;
+}
+
+static void authorize(struct identity_manager* m, const struct cap_request* call, const void* data, bool elevation,
+		const struct identity_elevation_job* authenticated) {
 	cap_id_t proof;
 	identity_uid_t uid = IDENTITY_ID_INVALID;
 	identity_gid_t gid;
 	cap_rights_t rights = 0u;
+	struct identity_elevate_request elevation_request = {0};
 	if (elevation) {
 		struct identity_elevate_request req;
 		if (!require(call, 0u, sizeof(req), sizeof(struct identity_cap_response))) return;
 		memcpy(&req, data, sizeof(req));
+		elevation_request = req;
 		proof = req.source_context;
 		gid = req.gid;
 		rights = req.rights;
@@ -293,7 +368,8 @@ static void authorize(struct identity_manager* m, const struct cap_request* call
 	}
 
 	struct context_info info;
-	syscall_status_t status = resolve_context(m, call, proof, IDENTITY_CONTEXT_SOURCE_RIGHTS, &info);
+	syscall_status_t status =
+			resolve_context(m, call, proof, IDENTITY_CONTEXT_SOURCE_RIGHTS, &info, authenticated != NULL);
 	if (status != SYSCALL_STATUS_OK) {
 		fail(call, status);
 		return;
@@ -316,6 +392,21 @@ static void authorize(struct identity_manager* m, const struct cap_request* call
 		}
 		target = find_group_context(m, gid);
 		if (target == NULL || target == source || !elevation_target_valid(m, source, target)) goto done;
+
+		struct identity_path path;
+		if (!path_for_group(m, source, gid, true, &path)) goto done;
+		cap_id_t path_proof = path.uid != IDENTITY_ID_INVALID ? source->user_proof : source->group_proof;
+		if (!grant_valid(m, path_proof, IDENTITY_CONTEXT_ADMIN_RIGHTS)) goto done;
+
+		bool needs_authentication = target->info.uid != IDENTITY_ID_INVALID && target->info.uid != source->info.uid;
+		if (authenticated != NULL) {
+			if (!needs_authentication || !elevation_snapshot_valid(m, authenticated, source, target)) goto done;
+		}
+		else if (needs_authentication) {
+			status = start_authentication(m, call, &elevation_request, source, target);
+			if (status == SYSCALL_STATUS_OK) return;
+			goto done;
+		}
 	}
 
 	/* No cache or sharing by context ID. Collect idle anchors before the
@@ -342,7 +433,7 @@ static void authorize(struct identity_manager* m, const struct cap_request* call
 	}
 	a->source = info.id;
 	a->target = target == NULL ? CONTEXT_ID_INVALID : target->info.context;
-	a->same_user_elevation = target != NULL && target->info.uid != IDENTITY_ID_INVALID;
+	a->target_has_uid = target != NULL && target->info.uid != IDENTITY_ID_INVALID;
 	status = cap_publish(m->endpoint, a->object, m->pid, ANCHOR_RIGHTS, proof, &a->anchor);
 	if (status != SYSCALL_STATUS_OK) goto done;
 
@@ -360,7 +451,8 @@ static void authorize(struct identity_manager* m, const struct cap_request* call
 	cap_id_t identity_proof = a->path.uid != IDENTITY_ID_INVALID ? source->user_proof : source->group_proof;
 	if (!grant_valid(m, proof, IDENTITY_CONTEXT_SOURCE_RIGHTS) || !grant_valid(m, a->anchor, ANCHOR_RIGHTS) ||
 			!grant_valid(m, identity_proof, IDENTITY_CONTEXT_ADMIN_RIGHTS) ||
-			(target != NULL && !elevation_target_valid(m, source, target))) {
+			(target != NULL && !elevation_target_valid(m, source, target)) ||
+			(authenticated != NULL && !elevation_snapshot_valid(m, authenticated, source, target))) {
 		status = SYSCALL_STATUS_DENIED;
 		goto done;
 	}
@@ -384,6 +476,47 @@ done:
 	free(a);
 	(void)cap_drop(proof);
 	fail(call, status);
+}
+
+static void authentication_worker(const struct identity_elevation_job* job) {
+	struct identity_manager* m = job->manager;
+	syscall_status_t status = session_authenticate(job->authenticator, job->target.uid, job->call.caller);
+
+	state_lock(m);
+	if (m->shutting_down || status != SYSCALL_STATUS_OK) {
+		(void)cap_drop(job->request.source_context);
+		fail(&job->call, SYSCALL_STATUS_DENIED);
+	}
+	else authorize(m, &job->call, &job->request, true, job);
+	m->authentication_workers--;
+	state_unlock(m);
+	thread_exit(0u);
+}
+
+static void set_authenticator(struct identity_manager* m, const struct cap_request* call, const void* data) {
+	struct identity_set_authenticator_request req;
+	if (!require(call, CAP_WRITE, sizeof(req), 0u)) return;
+	memcpy(&req, data, sizeof(req));
+
+	if (req.authenticator != CAP_ID_INVALID) {
+		bool valid = false;
+		if (process_validate_delegated_capability(
+					m->self, req.authenticator, IDENTITY_AUTHENTICATOR_RIGHTS, call->caller, CAP_ID_INVALID, &valid) !=
+						SYSCALL_STATUS_OK ||
+				!valid) {
+			fail(call, SYSCALL_STATUS_DENIED);
+			return;
+		}
+	}
+	if (m->authenticator_generation == UINT64_MAX) {
+		fail(call, SYSCALL_STATUS_FAILED);
+		return;
+	}
+	cap_id_t previous = m->authenticator;
+	m->authenticator = req.authenticator;
+	m->authenticator_generation++;
+	if (previous != CAP_ID_INVALID && previous != req.authenticator) (void)cap_drop(previous);
+	(void)reply(call, NULL, 0u, SYSCALL_STATUS_OK);
 }
 
 static void reload(struct identity_manager* m, const struct cap_request* call, const void* data) {
@@ -524,7 +657,7 @@ static void list_records(struct identity_manager* m, const struct cap_request* c
 
 	if (op == IDENTITY_OP_LIST_CONTEXTS && !admin) {
 		syscall_status_t status =
-				resolve_context(m, call, req.source_context, IDENTITY_CONTEXT_PROOF_RIGHTS, &source_info);
+				resolve_context(m, call, req.source_context, IDENTITY_CONTEXT_PROOF_RIGHTS, &source_info, false);
 		if (status != SYSCALL_STATUS_OK) {
 			fail(call, status);
 			return;
@@ -578,7 +711,7 @@ static void list_records(struct identity_manager* m, const struct cap_request* c
 	free(result);
 }
 
-void identity_manager_dispatch(struct identity_manager* m, const struct cap_request* call, const void* data) {
+static void dispatch_locked(struct identity_manager* m, const struct cap_request* call, const void* data) {
 	if (m == NULL || call == NULL) return;
 
 	if (data == NULL || call->request_size < sizeof(struct identity_request_header) ||
@@ -624,7 +757,11 @@ void identity_manager_dispatch(struct identity_manager* m, const struct cap_requ
 		return;
 	case IDENTITY_OP_AUTHORIZE:
 	case IDENTITY_OP_ELEVATE:
-		authorize(m, call, data, header.op == IDENTITY_OP_ELEVATE);
+		authorize(m, call, data, header.op == IDENTITY_OP_ELEVATE, NULL);
+		return;
+	case IDENTITY_OP_SET_AUTHENTICATOR:
+		if (call->object_id == IDENTITY_ADMIN_OBJECT_ID) set_authenticator(m, call, data);
+		else fail(call, SYSCALL_STATUS_DENIED);
 		return;
 	case IDENTITY_OP_RELOAD:
 		if (call->object_id == IDENTITY_ADMIN_OBJECT_ID) reload(m, call, data);
@@ -636,10 +773,22 @@ void identity_manager_dispatch(struct identity_manager* m, const struct cap_requ
 	}
 }
 
+void identity_manager_dispatch(struct identity_manager* m, const struct cap_request* call, const void* data) {
+	if (m == NULL || call == NULL) return;
+	state_lock(m);
+	if (m->shutting_down) fail(call, SYSCALL_STATUS_UNAVAILABLE);
+	else dispatch_locked(m, call, data);
+	state_unlock(m);
+}
+
 void identity_manager_handle_event(struct identity_manager* m, const struct channel_event* event) {
 	if (m == NULL || event == NULL || event->type != CHANNEL_EVENT_CAP_ZERO_GRANTS || event->reserved != 0u) return;
-	prune_bindings(m);
-	collect_authorizations(m);
+	state_lock(m);
+	if (!m->shutting_down) {
+		prune_bindings(m);
+		collect_authorizations(m);
+	}
+	state_unlock(m);
 }
 
 syscall_status_t identity_manager_initialize(struct identity_manager* m, channel_id_t endpoint, process_id_t pid,
@@ -687,6 +836,8 @@ syscall_status_t identity_manager_initialize(struct identity_manager* m, channel
 
 void identity_manager_destroy(struct identity_manager* m) {
 	if (m == NULL || m->endpoint == CHANNEL_ID_INVALID) return;
+	state_lock(m);
+	m->shutting_down = true;
 
 	while (m->authorizations != NULL) remove_authorization(m, &m->authorizations);
 	while (m->contexts != NULL) {
@@ -701,8 +852,12 @@ void identity_manager_destroy(struct identity_manager* m) {
 	(void)cap_unpublish(m->endpoint, IDENTITY_ADMIN_OBJECT_ID);
 	(void)cap_unpublish(m->endpoint, IDENTITY_BINDER_OBJECT_ID);
 	free(m->policy);
-
+	m->policy = NULL;
+	if (m->authenticator != CAP_ID_INVALID) (void)cap_drop(m->authenticator);
+	m->authenticator = CAP_ID_INVALID;
 	(void)cap_drop(m->context_provider);
 	(void)cap_drop(m->self);
-	*m = (struct identity_manager){0};
+	m->context_provider = m->self = CAP_ID_INVALID;
+	m->endpoint = CHANNEL_ID_INVALID;
+	state_unlock(m);
 }

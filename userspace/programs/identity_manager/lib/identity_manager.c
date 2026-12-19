@@ -220,3 +220,24 @@ syscall_status_t identity_reload(cap_id_t admin, const char* path) {
 	memcpy(req.path, path, length);
 	return fixed_call(admin, &req, sizeof(req), NULL, 0u);
 }
+
+syscall_status_t identity_set_authenticator(cap_id_t admin, cap_id_t authenticator, cap_id_t* out_delegated) {
+	if (out_delegated != NULL) *out_delegated = CAP_ID_INVALID;
+	if (admin == CAP_ID_INVALID || (authenticator != CAP_ID_INVALID && out_delegated == NULL))
+		return SYSCALL_STATUS_BAD_ARGUMENT;
+
+	struct identity_set_authenticator_request req = {.header = {.op = IDENTITY_OP_SET_AUTHENTICATOR}};
+	if (authenticator != CAP_ID_INVALID) {
+		syscall_status_t status =
+				transfer_proof(admin, authenticator, IDENTITY_AUTHENTICATOR_RIGHTS, &req.authenticator);
+		if (status != SYSCALL_STATUS_OK) return status;
+	}
+
+	syscall_status_t status = fixed_call(admin, &req, sizeof(req), NULL, 0u);
+	if (status != SYSCALL_STATUS_OK) {
+		if (req.authenticator != CAP_ID_INVALID) (void)cap_revoke(req.authenticator, 0u);
+		return status;
+	}
+	if (out_delegated != NULL) *out_delegated = req.authenticator;
+	return SYSCALL_STATUS_OK;
+}

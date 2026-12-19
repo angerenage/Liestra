@@ -32,6 +32,7 @@ typedef uint32_t identity_gid_t;
 #define IDENTITY_CONTEXT_SOURCE_RIGHTS ((cap_rights_t)(IDENTITY_CONTEXT_PROOF_RIGHTS | CAP_DERIVE))
 #define IDENTITY_CONTEXT_ADMIN_RIGHTS ((cap_rights_t)(CONTEXT_DEFAULT_RIGHTS | CAP_MANAGE))
 #define IDENTITY_AUTHORIZATION_RIGHTS ((cap_rights_t)CAP_DERIVE)
+#define IDENTITY_AUTHENTICATOR_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_MANAGE))
 
 /* The three administrative/public grants share this catalogue protocol. */
 enum identity_op {
@@ -47,6 +48,7 @@ enum identity_op {
 	IDENTITY_OP_AUTHORIZE,
 	IDENTITY_OP_ELEVATE,
 	IDENTITY_OP_RELOAD,
+	IDENTITY_OP_SET_AUTHENTICATOR,
 };
 
 enum identity_relation_kind {
@@ -156,12 +158,18 @@ struct identity_authorize_request {
 	identity_gid_t gid;
 };
 
-/* The source needs a group path to gid. An assigned target UID must match the source UID. */
+/* The source needs a group path to gid. A different target UID requires authentication. */
 struct identity_elevate_request {
 	struct identity_request_header header;
 	cap_id_t source_context;
 	identity_gid_t gid;
 	cap_rights_t rights;
+};
+
+/* ADMIN installs a directly delegated Session Manager grant; INVALID clears it. */
+struct identity_set_authenticator_request {
+	struct identity_request_header header;
+	cap_id_t authenticator;
 };
 
 /* Bootstrap only: init PID, Context Manager PID and initial configuration path are argv[0..2].

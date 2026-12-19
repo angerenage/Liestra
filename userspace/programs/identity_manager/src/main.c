@@ -53,7 +53,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	for (size_t i = 0u; i < capc; i++)
 		if (capv[i] == CAP_ID_INVALID) return 1;
 
-	struct identity_manager manager = {0};
+	static struct identity_manager manager;
 	struct self_info self = {0};
 	cap_id_t provider = capv[IDENTITY_STARTUP_CONTEXT_PROVIDER];
 	cap_id_t environment = capv[IDENTITY_STARTUP_ENVIRONMENT];

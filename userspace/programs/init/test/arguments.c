@@ -84,6 +84,7 @@ Test(init_supervisor, dependency_loss_selects_transitive_running_dependents) {
 	const uint64_t input_manager = 1ull << SUPERVISED_INPUT_MANAGER;
 	const uint64_t device_manager = 1ull << SUPERVISED_DEVICE_MANAGER;
 	const uint64_t identity_manager = 1ull << SUPERVISED_IDENTITY_MANAGER;
+	const uint64_t session_manager = 1ull << SUPERVISED_SESSION_MANAGER;
 	const uint64_t context_dependents = ((1ull << SUPERVISED_PROCESS_COUNT) - 1u) &
 	                                    ~((1ull << SUPERVISED_REGISTRY) | (1ull << SUPERVISED_CONTEXT_MANAGER));
 
@@ -92,15 +93,27 @@ Test(init_supervisor, dependency_loss_selects_transitive_running_dependents) {
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_INPUT_MANAGER), keyboard | text_input | shell);
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_KEYBOARD_CONTROLLER), text_input | shell);
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_TEXT_INPUT), shell);
-	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_DEVICE_MANAGER), input_manager | keyboard | text_input | shell);
+	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_DEVICE_MANAGER),
+			input_manager | keyboard | text_input | session_manager | shell);
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_CONTEXT_MANAGER), context_dependents);
 	cr_assert((supervisor_dependent_mask(SUPERVISED_VFS) &
 					  ((1ull << SUPERVISED_BOOTFS) | device_manager | identity_manager | shell)) ==
 			  ((1ull << SUPERVISED_BOOTFS) | device_manager | identity_manager | shell));
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_IDENTITY_MANAGER),
-			device_manager | input_manager | keyboard | text_input | shell);
-	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_LOADER), 0u);
-	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_BOOTFS), 0u);
+			device_manager | input_manager | keyboard | text_input | session_manager | shell);
+	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_LOADER), session_manager);
+	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_BOOTFS), session_manager);
+	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_SESSION_MANAGER), 0u);
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_SHELL), 0u);
 	cr_assert_eq(__builtin_popcountll(supervisor_dependent_mask(SUPERVISED_REGISTRY)), SUPERVISED_PROCESS_COUNT - 1u);
+}
+
+Test(init_supervisor, session_manager_retries_do_not_exhaust_the_supervisor) {
+	struct supervisor_restart_policy policy = {0};
+	size_t delay = 0u;
+	for (unsigned i = 0u; i < SUPERVISOR_RESTART_LIMIT + 3u; i++)
+		cr_assert(supervisor_service_restart_next(SUPERVISED_SESSION_MANAGER, &policy, &delay));
+	cr_assert_eq(delay, SUPERVISOR_RESTART_MAX_MS);
+	cr_assert_eq(policy.restart_count, SUPERVISOR_RESTART_LIMIT);
+	cr_assert_not(supervisor_service_restart_next(SUPERVISED_IDENTITY_MANAGER, &policy, &delay));
 }

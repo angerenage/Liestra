@@ -14,6 +14,7 @@
 #include <protocol/context_manager.h>
 #include <protocol/filesystem.h>
 #include <protocol/identity_manager.h>
+#include <protocol/session_manager.h>
 #include <protocol/terminal.h>
 #include <protocol/tty_session.h>
 #include <protocol/vfs.h>
@@ -31,6 +32,7 @@
 #include <runtime/vfs.h>
 
 #include "identity.h"
+#include "session.h"
 
 #define TERMINAL_PROTOCOL_VERSION_MAJOR 1u
 #define TERMINAL_PROTOCOL_VERSION_MINOR 0u
@@ -886,6 +888,70 @@ bool bootstrap_launch_identity_manager(struct init_state* init, cap_id_t* out_pr
 done:
 	if (ready != CAP_ID_INVALID) (void)signal_destroy(ready);
 	if (!success) printf("init: identity manager startup failed\n");
+	return success;
+}
+
+bool installed_launch_session_manager(struct init_state* init, cap_id_t* out_process_cap) {
+	struct self_info self = {0};
+	struct process_info_response child;
+	struct environment_info environment;
+	struct signal_message message;
+	cap_id_t ready = CAP_ID_INVALID;
+	char init_pid[32], provider_pid[32];
+	bool success = false;
+
+	if (init == NULL || out_process_cap == NULL || *out_process_cap != CAP_ID_INVALID ||
+			init->context_manager_cap == CAP_ID_INVALID || init->context_manager_pid == PROCESS_PID_INVALID ||
+			init->host_environment_cap == CAP_ID_INVALID || init->identity_admin_cap == CAP_ID_INVALID ||
+			init->identity_binder_cap == CAP_ID_INVALID)
+		return false;
+
+	if (process_self_info(&self) != SYSCALL_STATUS_OK) goto done;
+	if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
+	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
+	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
+	if (self.pid == PROCESS_PID_INVALID || self.self_cap == CAP_ID_INVALID ||
+			snprintf(init_pid, sizeof(init_pid), "%llu", (unsigned long long)self.pid) <= 0 ||
+			snprintf(provider_pid, sizeof(provider_pid), "%llu", (unsigned long long)init->context_manager_pid) <= 0 ||
+			environment_get_info(init->host_environment_cap, &environment) != SYSCALL_STATUS_OK ||
+			environment.id == ENVIRONMENT_ID_INVALID || init_session_prepare(init, self.pid) != SYSCALL_STATUS_OK ||
+			signal_create(&ready) != SYSCALL_STATUS_OK)
+		goto done;
+
+	const char* arguments[] = {init_pid, provider_pid, "etc/session_credentials.yaml"};
+	const struct program_capability_argument capabilities[SESSION_STARTUP_CAPABILITY_COUNT] = {
+		[SESSION_STARTUP_CONTEXT_PROVIDER] = {.capability = init->context_manager_cap, .rights = CAP_CALL},
+		[SESSION_STARTUP_ENVIRONMENT] =
+				{.capability = init->session_environment_cap, .rights = SESSION_STARTUP_ENVIRONMENT_RIGHTS},
+		[SESSION_STARTUP_SESSIONS_DOMAIN] =
+				{.capability = init->session_domain_cap, .rights = SESSION_STARTUP_DOMAIN_RIGHTS},
+		[SESSION_STARTUP_IDENTITY_BINDER] = {.capability = init->identity_binder_cap, .rights = IDENTITY_BINDER_RIGHTS},
+		[SESSION_STARTUP_READY] = {.capability = ready, .rights = CAP_SIGNAL},
+	};
+	if (!installed_launch(init,
+				"session_manager.elf",
+				"session manager",
+				3u,
+				arguments,
+				SESSION_STARTUP_CAPABILITY_COUNT,
+				capabilities,
+				out_process_cap))
+		goto done;
+
+	if (process_get_info(*out_process_cap, &child) != SYSCALL_STATUS_OK || child.pid == PROCESS_PID_INVALID ||
+			!wait_ready(ready, child.pid, &message) ||
+			init_session_accept_ready(init, self.self_cap, child.pid, environment.id, &message) != SYSCALL_STATUS_OK)
+		goto done;
+	printf("init: session manager ready for environment %llu\n", (unsigned long long)environment.id);
+	success = true;
+
+done:
+	if (ready != CAP_ID_INVALID) (void)signal_destroy(ready);
+	if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
+	if (!success) {
+		(void)init_session_cleanup(init);
+		printf("init: session manager startup failed\n");
+	}
 	return success;
 }
 

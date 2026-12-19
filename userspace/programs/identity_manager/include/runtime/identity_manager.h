@@ -52,9 +52,13 @@ syscall_status_t identity_set_group(cap_id_t binder, cap_id_t context, identity_
 syscall_status_t identity_authorize(
 		cap_id_t manager, cap_id_t source, identity_uid_t uid, identity_gid_t gid, cap_id_t* out);
 
-/* Obtains the target group's context under the source grant. An assigned target UID must match the source UID. */
+/* Obtains the target group's context, differing target UIDs require authentication. */
 syscall_status_t identity_elevate(
 		cap_id_t manager, cap_id_t source, identity_gid_t gid, cap_rights_t rights, cap_id_t* out);
 
 /* Reloads the identities from a configuration file. */
 syscall_status_t identity_reload(cap_id_t admin, const char* path);
+
+/* Install a Session Manager authenticator, or pass INVALID to clear it.
+ * On installation, out_delegated receives the revocable grant sent to the manager. */
+syscall_status_t identity_set_authenticator(cap_id_t admin, cap_id_t authenticator, cap_id_t* out_delegated);

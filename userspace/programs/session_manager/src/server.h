@@ -1,6 +1,9 @@
 #pragma once
 
 #include <base/channel.h>
+#include <base/process_domain.h>
+
+#include <protocol/context_manager.h>
 
 #include "credentials.h"
 
@@ -9,6 +12,9 @@
 #define SESSION_MAX_FRONTEND_CLAIMS (SESSION_MAX_SESSIONS + SESSION_MAX_WORKERS)
 
 struct session_record;
+
+/* Check that the provisioned sessions domain is an active environment child. */
+bool session_manager_valid_domain(const struct environment_info* environment, const struct process_domain_info* domain);
 
 /* A claim remains reserved until the manager has dropped the frontend grant. */
 struct session_frontend_claim {
@@ -23,6 +29,7 @@ struct session_manager {
 	channel_id_t endpoint;
 	process_id_t pid;
 	process_id_t context_provider_pid;
+	process_id_t identity_manager_pid;
 	cap_id_t self;
 	cap_id_t environment_cap;
 	cap_id_t domain_cap;
@@ -45,9 +52,9 @@ struct session_manager {
 
 /* The caller retains the supplied resources. Initialization publishes the manager grant. */
 syscall_status_t session_manager_initialize(struct session_manager* manager, channel_id_t endpoint, process_id_t pid,
-		cap_id_t self, process_id_t context_pid, cap_id_t environment_cap, cap_id_t domain_cap,
-		cap_id_t identity_binder, environment_id_t environment, struct session_credentials* credentials,
-		process_id_t bootstrap, cap_id_t* out);
+		cap_id_t self, process_id_t context_pid, process_id_t identity_pid, cap_id_t environment_cap,
+		cap_id_t domain_cap, cap_id_t identity_binder, environment_id_t environment,
+		struct session_credentials* credentials, process_id_t bootstrap, cap_id_t* out);
 
 /* Dispatch one capability request. */
 void session_manager_dispatch(struct session_manager* manager, const struct cap_request* call, const void* data);

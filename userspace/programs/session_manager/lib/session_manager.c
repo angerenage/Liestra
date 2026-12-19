@@ -58,9 +58,11 @@ syscall_status_t session_list(
 	return SYSCALL_STATUS_OK;
 }
 
-syscall_status_t session_authenticate(cap_id_t manager, identity_uid_t uid) {
-	if (uid == IDENTITY_ID_INVALID) return SYSCALL_STATUS_BAD_ARGUMENT;
-	const struct session_authenticate_request req = {.header = {.op = SESSION_MANAGER_OP_AUTHENTICATE}, .uid = uid};
+syscall_status_t session_authenticate(cap_id_t manager, identity_uid_t uid, process_id_t requester) {
+	if (uid == IDENTITY_ID_INVALID || requester == PROCESS_PID_INVALID) return SYSCALL_STATUS_BAD_ARGUMENT;
+	const struct session_authenticate_request req = {
+		.header = {.op = SESSION_MANAGER_OP_AUTHENTICATE}, .uid = uid, .requester = requester
+	};
 	return fixed_call(manager, &req, sizeof(req), NULL, 0u);
 }
 

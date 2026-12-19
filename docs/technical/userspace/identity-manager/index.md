@@ -56,7 +56,7 @@ Replacing a configuration file atomically allows the manager to read a complete 
 
 ## Authorities and associations
 
-Init receives three root capabilities. PUBLIC supports catalogue queries and policy-based acquisition. ADMIN supports reload and unrestricted context listing. BINDER controls identity associations throughout the namespace.
+Init receives three root capabilities. PUBLIC supports catalogue queries and policy-based acquisition. ADMIN supports reload, unrestricted context listing and authenticator configuration. BINDER controls identity associations throughout the namespace.
 
 `SET_USER` and `SET_GROUP` require BINDER with `CAP_WRITE` and a directly delegated administrative proof on the context. A context can have one UID and one GID, each optional. An account can be associated with multiple contexts. A GID identifies at most one context per manager. To reassign an identity, the binder clears the existing association with INVALID before setting a new one. Processes holding the context observe its assigned identities, so the binder establishes those associations before sharing it. When both UID and GID are present, their ordinary group memberships form a union.
 
@@ -82,6 +82,7 @@ All calls require CAP_CALL. Catalogue queries additionally require CAP_READ. The
 | AUTHORIZE | Obtain opaque derivation grant for a UID or ordinary group |
 | ELEVATE | Obtain context associated with a GID |
 | RELOAD | Load a catalogue and its dependencies from a path, ADMIN + CAP_WRITE |
+| SET_AUTHENTICATOR | Install, replace or clear a directly delegated Session Manager grant, ADMIN + CAP_WRITE |
 
 ## Opaque authorization anchors
 
@@ -89,7 +90,9 @@ Both acquisition operations validate the exact delegated context proof, includin
 
 The manager publishes a unique internal object beneath the supplied proof, retaining an anchor with CAP_DERIVE | CAP_DELEGATE. AUTHORIZE delegates only CAP_DERIVE to the resource provider. It has no call, read, delegate or peer right and exposes no authorization protocol. A provider requests an appropriate UID/GID authorization itself, then uses the returned grant as a lifetime parent for its resource and drops the temporary grant.
 
-`ELEVATE` requires a group path from the source to the target GID. If the target context has a UID, the source must have that same UID. A different or unassigned source UID gives `SYSCALL_STATUS_DENIED`. If the target has no UID, the group path suffices. The manager checks the binding proofs before delivering the grant.
+`ELEVATE` requires a group path from the source to the target GID. If the target has an assigned UID different from the source UID, including when the source has no UID, the manager asks the configured Session Manager to authenticate the target UID for the original requester PID. If the target has no UID or both UIDs match, the group path suffices. Missing, revoked or unsuccessful authentication denies elevation. Authentication runs on at most eight detached workers so that the dispatcher can continue serving requests. After the frontend returns, the worker revalidates the group policy, source and target bindings, directly delegated source proof and current authenticator before issuing the grant. It checks the proofs again before delivery. An invalidated policy path, changed binding, authenticator replacement or revocation invalidates the pending request.
+
+`SET_AUTHENTICATOR` accepts either an invalid capability to clear the setting or a directly delegated grant with exactly `CAP_CALL | CAP_MANAGE`. Init retains the parent grant and can revoke it to invalidate authentication even if a reply is lost. The Session Manager accepts the original requester PID only from its provisioned Identity Manager. Credentials pass directly between the trusted frontend and the Session Manager and never enter the Identity Manager or requesting application.
 
 The manager passes the anchor to `CONTEXT_OP_ISSUE` and returns the resulting context grant to the caller. The Context Manager requires `CAP_MANAGE | CAP_DELEGATE` on the target and a directly delegated lifetime parent. The requested rights must fit the target's default mask, the calling grant and `CONTEXT_DEFAULT_RIGHTS`.
 
@@ -112,4 +115,4 @@ The manager collects unused anchors with `cap_revoke_if_unused()`. A grant with 
 
 Init starts the manager from a boot module after bootfs is mounted, before the device manager. The manager loads the path supplied by init before it advertises `system/identity-manager@1.0/default` using only PUBLIC rights and signals readiness. Init supplies `boot/boot_identities.yaml`, checks the Signal sender and environment, then binds the initial context to the `root` group. VFS discovers the configured identity manager through the registry and binds its own context to the `mount` group using a binder grant delegated temporarily by init. A failed initial load or binding causes manager startup to be retried. Init retains the three ready grants, supervises the process, and rebinds the initial context after a restart. After the root pivot and configured mounts are ready, init reloads `etc/identities.yaml`. This file includes `boot/boot_identities.yaml`, preserving the root and mount identities while adding any configured users and groups. Init repeats the reload after an identity manager restart or a configured mount change. A failed reload leaves the existing policy active and stops startup.
 
-The startup wait is bounded to approximately ten seconds, and normal initialization failure sends an invalid ready payload. On exit, init clears the retained handles and restarts dependent services. Configuration paths resolve against the current VFS root, including after root rotation. The device manager uses identity policy when a driver catalog requests group contexts.
+The startup wait is bounded to approximately ten seconds, and normal initialization failure sends an invalid ready payload. After the persistent root and complete catalogue are ready, init starts the Session Manager and installs its authenticator. On Identity Manager exit, init invalidates the session generation before restarting dependent services. Configuration paths resolve against the current VFS root, including after root rotation. The device manager uses identity policy when a driver catalog requests group contexts.

@@ -33,6 +33,7 @@
 #include "identity.h"
 #include "launcher.h"
 #include "root_pivot.h"
+#include "session.h"
 #include "supervisor_policy.h"
 
 #define BOOTFS_SERVICE_NAME "boot"
@@ -247,7 +248,7 @@ static void process_record_runtime(struct supervised_process* process) {
 static bool process_schedule_restart(
 		struct supervised_process* process, enum supervised_process_id id, cap_id_t self_cap, cap_id_t control_cap) {
 	size_t delay;
-	if (!supervisor_restart_next(&process->restart, &delay)) {
+	if (!supervisor_service_restart_next(id, &process->restart, &delay)) {
 		printf(INIT_ERROR_PREFIX "%s exceeded %u consecutive restart attempts\n",
 				process->description,
 				SUPERVISOR_RESTART_LIMIT);
@@ -820,6 +821,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 		[SUPERVISED_TEXT_INPUT] = {.description = "text input"},
 		[SUPERVISED_DEVICE_MANAGER] = {.description = "device manager"},
 		[SUPERVISED_IDENTITY_MANAGER] = {.description = "identity manager"},
+		[SUPERVISED_SESSION_MANAGER] = {.description = "session manager"},
 		[SUPERVISED_TIME] = {.description = "time"},
 		[SUPERVISED_SHELL] = {.description = "shell"},
 	};
@@ -1257,6 +1259,12 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 					check_configured_mounts(&configuration, configured_mounts, init->vfs_mount_context_cap);
 			if (health == CONFIGURED_MOUNT_HEALTH_FAILED) return 1;
 			if (health == CONFIGURED_MOUNT_HEALTH_CHANGED) {
+				if (processes[SUPERVISED_SESSION_MANAGER].state == SUPERVISED_PROCESS_RUNNING) {
+					if (init_session_cleanup(init) != SYSCALL_STATUS_OK ||
+							process_kill(processes[SUPERVISED_SESSION_MANAGER].process_cap,
+									PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED) != SYSCALL_STATUS_OK)
+						return 1;
+				}
 				configured_mounts_ready = false;
 				system_identities_loaded = false;
 				driver_catalog_updated = false;
@@ -1279,6 +1287,28 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				return 1;
 			}
 			system_identities_loaded = true;
+			continue;
+		}
+		if (bootfs_mounted && configured_mounts_ready && !bootfs_at_root && system_identities_loaded &&
+				loader_started && device_manager_started &&
+				processes[SUPERVISED_IDENTITY_MANAGER].state == SUPERVISED_PROCESS_RUNNING &&
+				processes[SUPERVISED_SESSION_MANAGER].state == SUPERVISED_PROCESS_STOPPED) {
+			cap_id_t process_cap = CAP_ID_INVALID;
+			if (init_session_cleanup(init) != SYSCALL_STATUS_OK) return 1;
+			process_begin_launch(&processes[SUPERVISED_SESSION_MANAGER]);
+			bool launched = installed_launch_session_manager(init, &process_cap);
+			if (!process_finish_launch(&processes[SUPERVISED_SESSION_MANAGER],
+						SUPERVISED_SESSION_MANAGER,
+						self.self_cap,
+						supervisor_control,
+						launched,
+						process_cap)) {
+				(void)init_session_cleanup(init);
+				return 1;
+			}
+			if (processes[SUPERVISED_SESSION_MANAGER].state != SUPERVISED_PROCESS_RUNNING &&
+					init_session_cleanup(init) != SYSCALL_STATUS_OK)
+				return 1;
 			continue;
 		}
 		if (configured_mounts_ready && (bootfs_at_root || system_identities_loaded) && !driver_catalog_updated) {
@@ -1386,6 +1416,13 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 					(unsigned long long)event.exit_code);
 			process_record_runtime(process);
 			process->process_cap = CAP_ID_INVALID;
+			if (event.process == SUPERVISED_SESSION_MANAGER ||
+					(supervisor_dependent_mask(event.process) & (1ull << SUPERVISED_SESSION_MANAGER)) != 0u) {
+				if (init_session_cleanup(init) != SYSCALL_STATUS_OK) {
+					(void)channel_reply(call.call_id, NULL, 0u, SYSCALL_STATUS_FAILED);
+					return 1;
+				}
+			}
 			terminate_process_dependents(processes, event.process);
 			switch (event.process) {
 			case SUPERVISED_REGISTRY:
@@ -1476,6 +1513,8 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			case SUPERVISED_IDENTITY_MANAGER:
 				system_identities_loaded = false;
 				reset_identity_manager(init);
+				break;
+			case SUPERVISED_SESSION_MANAGER:
 				break;
 			case SUPERVISED_SHELL:
 				shell_started = false;

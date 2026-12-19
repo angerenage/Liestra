@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -24,6 +25,11 @@ struct init_state {
 	cap_id_t identity_public_cap;
 	cap_id_t identity_admin_cap;
 	cap_id_t identity_binder_cap;
+	cap_id_t session_environment_cap;
+	cap_id_t session_environment_domain_cap;
+	cap_id_t session_domain_cap;
+	cap_id_t session_manager_cap;
+	bool session_authenticator_installed;
 	uint32_t argc;
 	const char* argv_data;
 	size_t argv_size;

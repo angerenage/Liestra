@@ -16,11 +16,11 @@
 
 #define SESSION_MANAGER_FULL_RIGHTS                                                                                    \
 	((cap_rights_t)(CAP_CALL | CAP_READ | CAP_EXEC | CAP_MANAGE | CAP_DELEGATE | CAP_REVOKE))
-#define SESSION_MANAGER_CLIENT_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_MANAGE | CAP_DELEGATE))
+#define SESSION_MANAGER_CLIENT_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_DELEGATE))
+#define SESSION_AUTHENTICATOR_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_MANAGE))
 
-/* The manager uses DERIVE and DELEGATE to attach the ordinary context grant
- * to this particular session grant. Neither right manages the context. */
-#define SESSION_FULL_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_READ | CAP_DESTROY | CAP_DERIVE | CAP_DELEGATE | CAP_REVOKE))
+/* Session ownership grants do not expose the manager's derivation anchor. */
+#define SESSION_CLIENT_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_READ | CAP_DESTROY | CAP_DELEGATE))
 #define SESSION_DOMAIN_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_READ | CAP_EXEC | CAP_DELEGATE))
 #define SESSION_FRONTEND_RIGHTS ((cap_rights_t)CAP_CALL)
 
@@ -56,16 +56,18 @@ struct session_open_response {
 	cap_id_t domain;
 };
 
-/* The response is a not stable snapshot page of session_info records. */
+/* The response is a page of session_info records, not a stable snapshot. */
 struct session_list_request {
 	struct session_request_header header;
 	uint64_t offset;
 	uint64_t capacity;
 };
 
+/* Only the trusted Identity Manager may supply the original requester PID. */
 struct session_authenticate_request {
 	struct session_request_header header;
 	identity_uid_t uid;
+	process_id_t requester;
 };
 
 struct session_info {
@@ -102,7 +104,7 @@ struct session_frontend_response {
 enum session_manager_startup_capability {
 	SESSION_STARTUP_CONTEXT_PROVIDER = 0u,
 	SESSION_STARTUP_ENVIRONMENT,
-	SESSION_STARTUP_ENVIRONMENT_DOMAIN,
+	SESSION_STARTUP_SESSIONS_DOMAIN,
 	SESSION_STARTUP_IDENTITY_BINDER,
 	SESSION_STARTUP_READY,
 	SESSION_STARTUP_CAPABILITY_COUNT,

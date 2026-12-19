@@ -19,6 +19,9 @@ bool bootstrap_launch_vfs(struct init_state* init, cap_id_t* out_process_cap);
 /* Start the Host identity manager from the mounted root and retain its ready grants. */
 bool bootstrap_launch_identity_manager(struct init_state* init, cap_id_t* out_process_cap);
 
+/* Launch the Session Manager from the persistent root and install its authenticator. */
+bool installed_launch_session_manager(struct init_state* init, cap_id_t* out_process_cap);
+
 /* Load and start one supervised userspace boot module with arguments and application capabilities. */
 bool bootstrap_launch(const struct init_state* init, const char* module_name, const char* description, size_t argc,
 		const char* const argv[], size_t capability_count, const struct program_capability_argument capabilities[],

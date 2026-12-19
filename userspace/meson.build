@@ -149,6 +149,7 @@ userspace_programs = []
 subdir('programs/registry/lib')
 userspace_link_libs += vfs_client
 subdir('programs/context_manager')
+subdir('programs/session_manager/lib')
 subdir('programs/identity_manager')
 subdir('programs/session_manager')
 subdir('programs/vfs')

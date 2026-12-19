@@ -74,7 +74,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	struct session_credentials* credentials = NULL;
 	cap_id_t provider = capv[SESSION_STARTUP_CONTEXT_PROVIDER];
 	cap_id_t environment = capv[SESSION_STARTUP_ENVIRONMENT];
-	cap_id_t domain = capv[SESSION_STARTUP_ENVIRONMENT_DOMAIN];
+	cap_id_t domain = capv[SESSION_STARTUP_SESSIONS_DOMAIN];
 	cap_id_t binder = capv[SESSION_STARTUP_IDENTITY_BINDER];
 	cap_id_t ready = capv[SESSION_STARTUP_READY];
 	cap_id_t activity = CAP_ID_INVALID;
@@ -98,9 +98,8 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	struct process_domain_info domain_info;
 	struct identity_namespace_info identity_info;
 	if (environment_get_info(environment, &environment_info) != SYSCALL_STATUS_OK ||
-			environment_info.id == ENVIRONMENT_ID_INVALID ||
 			process_domain_get_info(domain, &domain_info) != SYSCALL_STATUS_OK ||
-			domain_info.id != environment_info.domain_id || domain_info.state != PROCESS_DOMAIN_ACTIVE ||
+			!session_manager_valid_domain(&environment_info, &domain_info) ||
 			identity_get_info(binder, &identity_info) != SYSCALL_STATUS_OK ||
 			identity_info.environment != environment_info.id || identity_info.manager_pid == PROCESS_PID_INVALID)
 		goto done;
@@ -113,6 +112,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 				self.pid,
 				self.self_cap,
 				context_pid,
+				identity_info.manager_pid,
 				environment,
 				domain,
 				binder,

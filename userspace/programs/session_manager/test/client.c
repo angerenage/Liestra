@@ -42,6 +42,12 @@ syscall_result_t cap_call_syscall(cap_id_t cap, const void* request, size_t size
 		memcpy(out, &open_response, sizeof(open_response));
 		return (syscall_result_t){.status = transport, .value = result_size ? result_size : sizeof(open_response)};
 	}
+	if (last_op == SESSION_MANAGER_OP_AUTHENTICATE) {
+		cr_assert_eq(size, sizeof(struct session_authenticate_request));
+		const struct session_authenticate_request* req = request;
+		cr_assert_eq(req->uid, 1000u);
+		cr_assert_eq(req->requester, 42u);
+	}
 	if (last_op == SESSION_MANAGER_OP_LIST_SESSIONS) {
 		cr_assert_eq(size, sizeof(struct session_list_request));
 		return (syscall_result_t){.status = transport, .value = result_size};
@@ -86,8 +92,8 @@ Test(session_client, validates_requests_and_response_lengths) {
 	cr_assert_eq(returned, 1u);
 }
 
-Test(session_client, authenticate_sends_uid_only) {
-	cr_assert_eq(session_authenticate(7u, 1000u), SYSCALL_STATUS_OK);
+Test(session_client, authenticate_sends_uid_and_original_requester) {
+	cr_assert_eq(session_authenticate(7u, 1000u, 42u), SYSCALL_STATUS_OK);
 	cr_assert_eq(last_op, SESSION_MANAGER_OP_AUTHENTICATE);
 	cr_assert_eq(calls, 1u);
 	cr_assert_eq(delegates, 0u);

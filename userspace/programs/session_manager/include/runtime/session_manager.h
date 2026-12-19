@@ -12,8 +12,8 @@ syscall_status_t session_open(cap_id_t manager, process_id_t manager_pid, identi
 syscall_status_t session_list(
 		cap_id_t manager, size_t offset, struct session_info* out, size_t capacity, size_t* returned);
 
-/* Verify uid through the frontend associated with the caller's session. */
-syscall_status_t session_authenticate(cap_id_t manager, identity_uid_t uid);
+/* The trusted Identity Manager authenticates uid for the original requester. */
+syscall_status_t session_authenticate(cap_id_t manager, identity_uid_t uid, process_id_t requester);
 
 /* Read a session's immutable identifiers. */
 syscall_status_t session_get_info(cap_id_t session, struct session_info* out);

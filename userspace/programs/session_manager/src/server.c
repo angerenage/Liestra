@@ -13,7 +13,7 @@
 #include <runtime/identity_manager.h>
 
 #define SESSION_DOMAIN_ANCHOR_RIGHTS ((cap_rights_t)(SESSION_DOMAIN_RIGHTS | CAP_REVOKE))
-#define SESSION_GUARD_RIGHTS ((cap_rights_t)(CAP_DERIVE | CAP_DELEGATE))
+#define SESSION_ANCHOR_RIGHTS ((cap_rights_t)(SESSION_CLIENT_RIGHTS | CAP_DERIVE | CAP_REVOKE))
 #define SESSION_MEMBERSHIP_PAGE_SIZE 64u
 #define SESSION_MEMBERSHIP_LIMIT 4096u
 #define SESSION_CLEANUP_RETRY_MS 100u
@@ -392,12 +392,16 @@ static syscall_status_t publish_session(struct session_manager* manager, struct 
 	record->info.id = manager->next_object++;
 	state_unlock(manager);
 
-	syscall_status_t status = cap_publish(
-			manager->endpoint, record->info.id, caller, SESSION_FULL_RIGHTS, record->authorization, &response->session);
+	syscall_status_t status = cap_publish(manager->endpoint,
+			record->info.id,
+			manager->pid,
+			SESSION_ANCHOR_RIGHTS,
+			record->authorization,
+			&record->guard);
 	if (status != SYSCALL_STATUS_OK) return status;
 	record->session_published = true;
 
-	status = cap_delegate(response->session, manager->pid, SESSION_GUARD_RIGHTS, &record->guard);
+	status = cap_delegate(record->guard, caller, SESSION_CLIENT_RIGHTS, &response->session);
 	if (status != SYSCALL_STATUS_OK) return status;
 
 	status = context_issue(record->context,
@@ -482,14 +486,6 @@ failed:
 	reply_failure(job->call, status);
 }
 
-static syscall_status_t identity_exists(struct session_manager* manager, identity_uid_t uid) {
-	struct identity_user_info user;
-	syscall_status_t status = identity_get_user(manager->identity_binder, uid, &user);
-	if (status == SYSCALL_STATUS_UNAVAILABLE) return SYSCALL_STATUS_DENIED;
-	if (status != SYSCALL_STATUS_OK) return status;
-	return user.uid == uid ? SYSCALL_STATUS_OK : SYSCALL_STATUS_FAILED;
-}
-
 static void authenticate(const struct session_worker_job* job) {
 	struct session_manager* manager = job->manager;
 	struct session_record* record = find_caller_session(manager, job->caller);
@@ -502,11 +498,10 @@ static void authenticate(const struct session_worker_job* job) {
 	bool active = !record->closing && capability_live(record->guard);
 	state_unlock(manager);
 
-	syscall_status_t status = active ? identity_exists(manager, job->uid) : SYSCALL_STATUS_DENIED;
-	if (status == SYSCALL_STATUS_OK)
+	syscall_status_t status = SYSCALL_STATUS_DENIED;
+	if (active)
 		status = session_credentials_verify(
 				manager->credentials, record->frontend, job->uid, job->caller, SESSION_FRONTEND_AUTHENTICATE);
-	if (status == SYSCALL_STATUS_OK) status = identity_exists(manager, job->uid);
 
 	state_lock(manager);
 	if (record->closing || !capability_live(record->guard)) status = SYSCALL_STATUS_DENIED;
@@ -529,15 +524,15 @@ static void session_worker(const struct session_worker_job* job) {
 }
 
 static void start_worker(struct session_manager* manager, const struct cap_request* call, identity_uid_t uid,
-		cap_id_t frontend, enum session_worker_kind kind) {
+		cap_id_t frontend, enum session_worker_kind kind, process_id_t requester) {
 	bool opening = kind == SESSION_WORKER_OPEN;
 	struct session_worker_job job = {
 		.manager = manager,
 		.call = call->call_id,
-		.caller = call->caller,
+		.caller = requester,
 		.uid = uid,
 		.frontend = frontend,
-		.kind = kind
+		.kind = kind,
 	};
 
 	state_lock(manager);
@@ -586,7 +581,7 @@ static void dispatch_open(struct session_manager* manager, const struct cap_requ
 		return;
 	}
 
-	start_worker(manager, call, request.uid, request.frontend, SESSION_WORKER_OPEN);
+	start_worker(manager, call, request.uid, request.frontend, SESSION_WORKER_OPEN, call->caller);
 }
 
 static void dispatch_authenticate(struct session_manager* manager, const struct cap_request* call, const void* data) {
@@ -594,11 +589,15 @@ static void dispatch_authenticate(struct session_manager* manager, const struct 
 	if (!require(call, CAP_MANAGE, sizeof(request), 0u)) return;
 	memcpy(&request, data, sizeof(request));
 
-	if (request.uid == IDENTITY_ID_INVALID) {
+	if (call->caller != manager->identity_manager_pid) {
+		reply_failure(call->call_id, SYSCALL_STATUS_DENIED);
+		return;
+	}
+	if (request.uid == IDENTITY_ID_INVALID || request.requester == PROCESS_PID_INVALID) {
 		reply_failure(call->call_id, SYSCALL_STATUS_BAD_ARGUMENT);
 		return;
 	}
-	start_worker(manager, call, request.uid, CAP_ID_INVALID, SESSION_WORKER_AUTHENTICATE);
+	start_worker(manager, call, request.uid, CAP_ID_INVALID, SESSION_WORKER_AUTHENTICATE, request.requester);
 }
 
 static void dispatch_list(struct session_manager* manager, const struct cap_request* call, const void* data) {
@@ -706,15 +705,24 @@ void session_manager_handle_event(struct session_manager* manager, const struct 
 	schedule_cleanup(manager);
 }
 
+bool session_manager_valid_domain(
+		const struct environment_info* environment, const struct process_domain_info* domain) {
+	return environment != NULL && domain != NULL && environment->id != ENVIRONMENT_ID_INVALID &&
+	       environment->domain_id != PROCESS_DOMAIN_ID_INVALID && domain->id != PROCESS_DOMAIN_ID_INVALID &&
+	       domain->id != environment->domain_id && domain->parent_id == environment->domain_id &&
+	       domain->state == PROCESS_DOMAIN_ACTIVE;
+}
+
 syscall_status_t session_manager_initialize(struct session_manager* manager, channel_id_t endpoint, process_id_t pid,
-		cap_id_t self, process_id_t context_pid, cap_id_t environment_cap, cap_id_t domain_cap, cap_id_t binder,
-		environment_id_t environment, struct session_credentials* credentials, process_id_t bootstrap, cap_id_t* out) {
+		cap_id_t self, process_id_t context_pid, process_id_t identity_pid, cap_id_t environment_cap,
+		cap_id_t domain_cap, cap_id_t binder, environment_id_t environment, struct session_credentials* credentials,
+		process_id_t bootstrap, cap_id_t* out) {
 	if (out == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
 	*out = CAP_ID_INVALID;
 	if (manager == NULL || endpoint == CHANNEL_ID_INVALID || pid == PROCESS_PID_INVALID || self == CAP_ID_INVALID ||
-			context_pid == PROCESS_PID_INVALID || environment_cap == CAP_ID_INVALID || domain_cap == CAP_ID_INVALID ||
-			binder == CAP_ID_INVALID || environment == ENVIRONMENT_ID_INVALID || credentials == NULL ||
-			bootstrap == PROCESS_PID_INVALID)
+			context_pid == PROCESS_PID_INVALID || identity_pid == PROCESS_PID_INVALID ||
+			environment_cap == CAP_ID_INVALID || domain_cap == CAP_ID_INVALID || binder == CAP_ID_INVALID ||
+			environment == ENVIRONMENT_ID_INVALID || credentials == NULL || bootstrap == PROCESS_PID_INVALID)
 		return SYSCALL_STATUS_BAD_ARGUMENT;
 
 	*manager = (struct session_manager){
@@ -722,6 +730,7 @@ syscall_status_t session_manager_initialize(struct session_manager* manager, cha
 		.pid = pid,
 		.self = self,
 		.context_provider_pid = context_pid,
+		.identity_manager_pid = identity_pid,
 		.environment_cap = environment_cap,
 		.domain_cap = domain_cap,
 		.identity_binder = binder,

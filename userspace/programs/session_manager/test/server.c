@@ -25,6 +25,7 @@
 #define ENVIRONMENT_CAP 60u
 #define ENVIRONMENT_DOMAIN_CAP 61u
 #define IDENTITY_BINDER_CAP 62u
+#define IDENTITY_MANAGER_PID 70u
 #define CONTEXT_ENDPOINT 80u
 #define IDENTITY_ENDPOINT 81u
 #define DOMAIN_ENDPOINT 82u
@@ -58,12 +59,11 @@ static struct grant grants[4096];
 static cap_id_t next_cap;
 static struct session_manager manager;
 static struct session_credentials credentials;
-static cap_id_t manager_cap, frontend, last_context, last_domain;
+static cap_id_t manager_cap, auth_cap, frontend, last_context, last_domain;
 static enum creation_failure failure;
 static unsigned terminations, authentications;
 static bool bindings[4096];
-static bool reject_reply, defer_worker, defer_cleanup_worker, fail_termination_once, close_during_auth,
-		missing_identity;
+static bool reject_reply, defer_worker, defer_cleanup_worker, fail_termination_once, close_during_auth;
 static bool fail_context_revoke, fail_context_validity, fail_spawn_once, reenter_frontend_drop;
 static syscall_status_t reentrant_open_status;
 static unsigned frontend_drop_failures;
@@ -117,6 +117,7 @@ syscall_status_t cap_publish(
 		cr_assert_eq(grants[parent].rights, CAP_DERIVE);
 	}
 	*out = make_grant(ep, object, parent, target, rights);
+	if (object != SESSION_MANAGER_OBJECT_ID) session_guard = *out;
 	return SYSCALL_STATUS_OK;
 }
 
@@ -129,7 +130,7 @@ syscall_status_t cap_delegate(cap_id_t source, process_id_t target, cap_rights_t
 	cr_assert_eq(grants[source].rights & (rights | CAP_DELEGATE), rights | CAP_DELEGATE);
 	if (grants[source].endpoint == DOMAIN_ENDPOINT && target == OPENER_PID) cr_assert_eq(rights, SESSION_DOMAIN_RIGHTS);
 	*out = make_grant(grants[source].endpoint, grants[source].object, source, target, rights);
-	if (grants[source].endpoint == SESSION_ENDPOINT && target == MANAGER_PID) session_guard = *out;
+	if (grants[source].endpoint == SESSION_ENDPOINT && target == OPENER_PID) client_session = *out;
 	if (grants[source].endpoint == DOMAIN_ENDPOINT && target == OPENER_PID) client_domain = *out;
 	return SYSCALL_STATUS_OK;
 }
@@ -229,13 +230,6 @@ syscall_status_t identity_authorize(
 	return SYSCALL_STATUS_OK;
 }
 
-syscall_status_t identity_get_user(cap_id_t binder, identity_uid_t uid, struct identity_user_info* out) {
-	cr_assert_eq(binder, IDENTITY_BINDER_CAP);
-	if (missing_identity) return SYSCALL_STATUS_UNAVAILABLE;
-	*out = (struct identity_user_info){.uid = uid};
-	return SYSCALL_STATUS_OK;
-}
-
 syscall_status_t process_domain_create(cap_id_t parent, cap_id_t* out) {
 	cr_assert_eq(parent, ENVIRONMENT_DOMAIN_CAP);
 	if (failure == FAIL_CREATE_DOMAIN) return SYSCALL_STATUS_FAILED;
@@ -257,10 +251,10 @@ syscall_status_t context_issue(cap_id_t context, process_id_t cm_pid, cap_id_t p
 	cr_assert_eq(rights, CONTEXT_DEFAULT_RIGHTS);
 	cr_assert(grant_live(parent));
 	cr_assert_eq(grants[parent].target, MANAGER_PID);
-	/* The lifetime chain must run through the exact SESSION grant returned. */
-	cap_id_t session = grants[parent].parent;
-	cr_assert_eq(grants[session].target, OPENER_PID);
-	cr_assert_eq(grants[session].endpoint, SESSION_ENDPOINT);
+	/* The client SESSION and ordinary context share the internal anchor. */
+	cr_assert_eq(grants[parent].endpoint, SESSION_ENDPOINT);
+	cr_assert_eq(grants[client_session].parent, parent);
+	cr_assert_eq(grants[client_session].target, OPENER_PID);
 	if (failure == FAIL_ISSUE_CONTEXT) return SYSCALL_STATUS_FAILED;
 	*out = make_grant(CONTEXT_ENDPOINT, grants[context].object, parent, target, rights);
 	return SYSCALL_STATUS_OK;
@@ -362,7 +356,7 @@ static void setup(void) {
 	terminations = authentications = frontend_drop_failures = 0u;
 	worker_depth = 0u;
 	reject_reply = defer_worker = defer_cleanup_worker = fail_termination_once = false;
-	close_during_auth = missing_identity = fail_context_revoke = fail_context_validity = fail_spawn_once = false;
+	close_during_auth = fail_context_revoke = fail_context_validity = fail_spawn_once = false;
 	reenter_frontend_drop = false;
 	reentrant_open_status = SYSCALL_STATUS_OK;
 	client_domain = client_session = alternate_domain = authenticated_frontend = CAP_ID_INVALID;
@@ -373,6 +367,7 @@ static void setup(void) {
 						 MANAGER_PID,
 						 SELF_CAP,
 						 CONTEXT_MANAGER_PID,
+						 IDENTITY_MANAGER_PID,
 						 ENVIRONMENT_CAP,
 						 ENVIRONMENT_DOMAIN_CAP,
 						 IDENTITY_BINDER_CAP,
@@ -381,6 +376,11 @@ static void setup(void) {
 						 OPENER_PID,
 						 &manager_cap),
 			SYSCALL_STATUS_OK);
+	auth_cap = make_grant(SESSION_ENDPOINT,
+			SESSION_MANAGER_OBJECT_ID,
+			manager_cap,
+			IDENTITY_MANAGER_PID,
+			SESSION_AUTHENTICATOR_RIGHTS);
 	cap_id_t source = make_grant(FRONTEND_ENDPOINT, 1u, CAP_ID_INVALID, OPENER_PID, CAP_CALL | CAP_DELEGATE);
 	frontend = make_grant(FRONTEND_ENDPOINT, 1u, source, MANAGER_PID, SESSION_FRONTEND_RIGHTS);
 }
@@ -407,6 +407,23 @@ static struct session_open_response open_session(void) {
 	return response.open;
 }
 
+Test(session_server, bootstrap_requires_an_active_child_of_the_environment_domain) {
+	struct environment_info environment = {.id = 9u, .domain_id = 100u};
+	struct process_domain_info domain = {.id = 101u, .parent_id = 100u, .state = PROCESS_DOMAIN_ACTIVE};
+	cr_assert(session_manager_valid_domain(&environment, &domain));
+	domain.parent_id = 99u;
+	cr_assert_not(session_manager_valid_domain(&environment, &domain));
+	domain.parent_id = 100u;
+	domain.id = 100u;
+	cr_assert_not(session_manager_valid_domain(&environment, &domain));
+	domain.id = 101u;
+	domain.state = PROCESS_DOMAIN_TERMINATING;
+	cr_assert_not(session_manager_valid_domain(&environment, &domain));
+	domain.state = PROCESS_DOMAIN_ACTIVE;
+	environment.domain_id = PROCESS_DOMAIN_ID_INVALID;
+	cr_assert_not(session_manager_valid_domain(&environment, &domain));
+}
+
 Test(session_server, open_builds_authority_tree_and_close_terminates_domain) {
 	setup();
 	struct session_open_response created = open_session();
@@ -415,6 +432,8 @@ Test(session_server, open_builds_authority_tree_and_close_terminates_domain) {
 	cr_assert(grant_live(created.session));
 	cr_assert(grant_live(created.context));
 	cr_assert(grant_live(created.domain));
+	cr_assert_eq(grants[created.session].rights, SESSION_CLIENT_RIGHTS);
+	cr_assert_eq(grants[created.session].rights & (CAP_DERIVE | CAP_REVOKE | CAP_MANAGE), 0u);
 	cr_assert_eq(grants[created.domain].rights, SESSION_DOMAIN_RIGHTS);
 	cr_assert_eq(grants[created.domain].rights & (CAP_DESTROY | CAP_MANAGE | CAP_REVOKE | CAP_ALLOCATE), 0u);
 	struct session_request_header info = {.op = SESSION_OP_GET_INFO};
@@ -437,7 +456,7 @@ Test(session_server, revoked_session_is_collected_with_domain_and_uid_binding) {
 	setup();
 	struct session_open_response created = open_session();
 	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
-	revoke_tree(created.session);
+	revoke_tree(session_guard);
 	struct channel_event event = {.type = CHANNEL_EVENT_CAP_ZERO_GRANTS, .object_id = 2u};
 	session_manager_handle_event(&manager, &event);
 	cr_assert_eq(manager.session_count, 0u);
@@ -494,30 +513,35 @@ Test(session_server, authenticates_target_via_callers_session_frontend) {
 	setup();
 	(void)open_session();
 	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
-	struct session_authenticate_request req = {.header = {.op = SESSION_MANAGER_OP_AUTHENTICATE}, .uid = 2000u};
-	invoke(manager_cap, SESSION_PROCESS, &req, sizeof(req), 0u);
+	struct session_authenticate_request req = {
+		.header = {.op = SESSION_MANAGER_OP_AUTHENTICATE}, .uid = 2000u, .requester = SESSION_PROCESS
+	};
+	invoke(auth_cap, IDENTITY_MANAGER_PID, &req, sizeof(req), 0u);
 	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
 	cr_assert_eq(authentications, 2u);
 	cr_assert_eq(authenticated_uid, 2000u);
 	cr_assert_eq(authenticated_caller, SESSION_PROCESS);
 	cr_assert_eq(authenticated_purpose, SESSION_FRONTEND_AUTHENTICATE);
-	invoke(manager_cap, OUTSIDE_PROCESS, &req, sizeof(req), 0u);
+	req.requester = OUTSIDE_PROCESS;
+	invoke(auth_cap, IDENTITY_MANAGER_PID, &req, sizeof(req), 0u);
 	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
 	cr_assert_eq(authentications, 2u);
 }
 
 Test(session_server, rights_and_worker_admission_are_bounded) {
 	setup();
-	struct session_authenticate_request req = {.header = {.op = SESSION_MANAGER_OP_AUTHENTICATE}, .uid = 1000u};
-	cap_rights_t saved = grants[manager_cap].rights;
-	grants[manager_cap].rights = CAP_CALL;
-	invoke(manager_cap, SESSION_PROCESS, &req, sizeof(req), 0u);
+	struct session_authenticate_request req = {
+		.header = {.op = SESSION_MANAGER_OP_AUTHENTICATE}, .uid = 1000u, .requester = SESSION_PROCESS
+	};
+	cap_rights_t saved = grants[auth_cap].rights;
+	grants[auth_cap].rights = SESSION_MANAGER_CLIENT_RIGHTS;
+	invoke(auth_cap, IDENTITY_MANAGER_PID, &req, sizeof(req), 0u);
 	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
-	grants[manager_cap].rights = saved;
+	grants[auth_cap].rights = saved;
 	defer_worker = true;
-	for (unsigned i = 0u; i < SESSION_MAX_WORKERS; i++) invoke(manager_cap, SESSION_PROCESS, &req, sizeof(req), 0u);
+	for (unsigned i = 0u; i < SESSION_MAX_WORKERS; i++) invoke(auth_cap, IDENTITY_MANAGER_PID, &req, sizeof(req), 0u);
 	cr_assert_eq(manager.workers, SESSION_MAX_WORKERS);
-	invoke(manager_cap, SESSION_PROCESS, &req, sizeof(req), 0u);
+	invoke(auth_cap, IDENTITY_MANAGER_PID, &req, sizeof(req), 0u);
 	cr_assert_eq(response_status, SYSCALL_STATUS_UNAVAILABLE);
 	cr_assert_eq(manager.workers, SESSION_MAX_WORKERS);
 }
@@ -547,8 +571,10 @@ Test(session_server, close_during_frontend_callback_denies_authentication) {
 	(void)open_session();
 	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
 	close_during_auth = true;
-	struct session_authenticate_request req = {.header = {.op = SESSION_MANAGER_OP_AUTHENTICATE}, .uid = 2000u};
-	invoke(manager_cap, SESSION_PROCESS, &req, sizeof(req), 0u);
+	struct session_authenticate_request req = {
+		.header = {.op = SESSION_MANAGER_OP_AUTHENTICATE}, .uid = 2000u, .requester = SESSION_PROCESS
+	};
+	invoke(auth_cap, IDENTITY_MANAGER_PID, &req, sizeof(req), 0u);
 	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
 	cr_assert_eq(manager.session_count, 0u);
 	cr_assert_eq(terminations, 1u);
@@ -564,11 +590,14 @@ Test(session_server, separate_domains_route_to_their_own_frontends) {
 	(void)open_session();
 	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
 	alternate_domain = last_domain;
-	struct session_authenticate_request req = {.header = {.op = SESSION_MANAGER_OP_AUTHENTICATE}, .uid = 2000u};
-	invoke(manager_cap, SESSION_PROCESS, &req, sizeof(req), 0u);
+	struct session_authenticate_request req = {
+		.header = {.op = SESSION_MANAGER_OP_AUTHENTICATE}, .uid = 2000u, .requester = SESSION_PROCESS
+	};
+	invoke(auth_cap, IDENTITY_MANAGER_PID, &req, sizeof(req), 0u);
 	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
 	cr_assert_eq(authenticated_frontend, first_frontend);
-	invoke(manager_cap, SECOND_SESSION_PROCESS, &req, sizeof(req), 0u);
+	req.requester = SECOND_SESSION_PROCESS;
+	invoke(auth_cap, IDENTITY_MANAGER_PID, &req, sizeof(req), 0u);
 	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
 	cr_assert_eq(authenticated_frontend, frontend);
 }
@@ -608,13 +637,14 @@ Test(session_server, identity_revocation_collects_session_and_domain) {
 	cr_assert_not(grant_live(created.domain));
 }
 
-Test(session_server, authentication_rejects_uid_missing_from_identity_catalogue) {
+Test(session_server, authentication_rejects_a_forged_requester) {
 	setup();
 	(void)open_session();
 	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
-	missing_identity = true;
-	struct session_authenticate_request req = {.header = {.op = SESSION_MANAGER_OP_AUTHENTICATE}, .uid = 2000u};
-	invoke(manager_cap, SESSION_PROCESS, &req, sizeof(req), 0u);
+	struct session_authenticate_request req = {
+		.header = {.op = SESSION_MANAGER_OP_AUTHENTICATE}, .uid = 2000u, .requester = SESSION_PROCESS
+	};
+	invoke(auth_cap, OUTSIDE_PROCESS, &req, sizeof(req), 0u);
 	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
 	cr_assert_eq(authentications, 1u);
 }
@@ -646,8 +676,10 @@ Test(session_server, list_pages_sessions_and_checks_capacity) {
 Test(session_server, saturated_open_releases_transferred_frontend) {
 	setup();
 	defer_worker = true;
-	struct session_authenticate_request auth = {.header = {.op = SESSION_MANAGER_OP_AUTHENTICATE}, .uid = 1000u};
-	for (unsigned i = 0u; i < SESSION_MAX_WORKERS; i++) invoke(manager_cap, SESSION_PROCESS, &auth, sizeof(auth), 0u);
+	struct session_authenticate_request auth = {
+		.header = {.op = SESSION_MANAGER_OP_AUTHENTICATE}, .uid = 1000u, .requester = SESSION_PROCESS
+	};
+	for (unsigned i = 0u; i < SESSION_MAX_WORKERS; i++) invoke(auth_cap, IDENTITY_MANAGER_PID, &auth, sizeof(auth), 0u);
 	(void)open_session();
 	cr_assert_eq(response_status, SYSCALL_STATUS_UNAVAILABLE);
 	cr_assert_not(grant_live(frontend));

@@ -1,10 +1,13 @@
+#include <setjmp.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <system/capability.h>
 #include <system/channel.h>
 #include <system/process.h>
+#include <system/thread.h>
 #include <runtime/context_manager.h>
+#include <runtime/session_manager.h>
 
 #include <criterion/criterion.h>
 
@@ -19,6 +22,8 @@
 #define ENVIRONMENT 5u
 #define SELF 1u
 #define PROVIDER 2u
+#define SESSION_ENDPOINT 3u
+#define SESSION_PID 40u
 
 /* Mock of lifetime edges, including cross-object descendants and reparenting.
  * The kernel's conditional-revocation race and teardown tests are separate. */
@@ -37,12 +42,28 @@ static uint8_t response[CAP_MAX_RESPONSE_SIZE];
 static size_t response_size;
 static syscall_status_t response_status;
 static bool reject_reply;
+static bool fail_worker_start;
+static cap_id_t watched_drop;
+static unsigned watched_drop_count;
 static cap_id_t last_issued, last_anchor;
 static cap_id_t revoke_during_issue;
 static unsigned collected, busy;
 static struct identity_manager manager;
 static cap_id_t public_cap, admin_cap, binder_cap;
 static const char* disk_configuration;
+
+static union {
+	max_align_t alignment;
+	uint8_t bytes[THREAD_START_ARG_MAX_SIZE];
+} worker_arguments[IDENTITY_MAX_AUTH_WORKERS];
+static uintptr_t worker_entries[IDENTITY_MAX_AUTH_WORKERS];
+static size_t worker_count;
+static jmp_buf worker_exit;
+static syscall_status_t authentication_status = SYSCALL_STATUS_OK;
+static identity_uid_t authenticated_uid;
+static process_id_t authenticated_requester;
+static cap_id_t authenticated_capability;
+static void (*authentication_hook)(void);
 
 static bool live(cap_id_t cap) {
 	return cap < next_grant && grants[cap].live;
@@ -81,6 +102,7 @@ syscall_status_t cap_delegate(cap_id_t source, process_id_t target, cap_rights_t
 }
 
 syscall_status_t cap_drop(cap_id_t cap) {
+	if (cap == watched_drop) watched_drop_count++;
 	if (!live(cap)) return SYSCALL_STATUS_BAD_ARGUMENT;
 	for (cap_id_t i = 100u; i < next_grant; i++)
 		if (live(i) && grants[i].parent == cap) grants[i].parent = grants[cap].parent;
@@ -116,10 +138,10 @@ syscall_status_t process_validate_capability(cap_id_t self, cap_id_t cap, cap_ri
 
 syscall_status_t process_validate_delegated_capability(
 		cap_id_t self, cap_id_t cap, cap_rights_t rights, process_id_t caller, cap_id_t provider, bool* out) {
-	cr_assert_eq(provider, PROVIDER);
+	cr_assert(provider == PROVIDER || provider == CAP_ID_INVALID);
 	cr_assert_eq(process_validate_capability(self, cap, rights, out), SYSCALL_STATUS_OK);
-	*out = *out && grants[cap].endpoint == CM_ENDPOINT && live(grants[cap].parent) &&
-	       grants[grants[cap].parent].target == caller;
+	*out = *out && grants[cap].endpoint == (provider == PROVIDER ? CM_ENDPOINT : SESSION_ENDPOINT) &&
+	       live(grants[cap].parent) && grants[grants[cap].parent].target == caller;
 	return SYSCALL_STATUS_OK;
 }
 
@@ -158,6 +180,39 @@ syscall_status_t channel_reply(cap_call_id_t call, const void* data, size_t size
 	response_status = status;
 	if (size != 0u) memcpy(response, data, size);
 	return reject_reply ? SYSCALL_STATUS_FAILED : SYSCALL_STATUS_OK;
+}
+
+syscall_status_t session_authenticate(cap_id_t cap, identity_uid_t uid, process_id_t requester) {
+	authenticated_capability = cap;
+	authenticated_uid = uid;
+	authenticated_requester = requester;
+	if (authentication_hook != NULL) authentication_hook();
+	return authentication_status;
+}
+
+syscall_status_t process_spawn_detached_thread(
+		cap_id_t self, uintptr_t entry, const void* argument, size_t size, const char* name, size_t length) {
+	(void)name;
+	(void)length;
+	cr_assert_eq(self, SELF);
+	if (fail_worker_start) return SYSCALL_STATUS_INTERRUPTED;
+	cr_assert_lt(worker_count, IDENTITY_MAX_AUTH_WORKERS);
+	cr_assert_leq(size, sizeof(worker_arguments[worker_count].bytes));
+	memcpy(worker_arguments[worker_count].bytes, argument, size);
+	worker_entries[worker_count++] = entry;
+	return SYSCALL_STATUS_OK;
+}
+
+_Noreturn void thread_exit(uintptr_t code) {
+	cr_assert_eq(code, 0u);
+	longjmp(worker_exit, 1);
+}
+
+static void run_authentication_worker(void) {
+	cr_assert_gt(worker_count, 0u);
+	worker_count--;
+	if (setjmp(worker_exit) == 0)
+		((void (*)(const void*))worker_entries[worker_count])(worker_arguments[worker_count].bytes);
 }
 
 static const char* dependency_configuration;
@@ -675,5 +730,336 @@ Test(identity_manager, missing_group_returns_empty_successful_reply) {
 	invoke(public_cap, &req, sizeof(req), sizeof(struct identity_group_info));
 	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
 	cr_assert_eq(response_size, 0u);
+	identity_manager_destroy(&manager);
+}
+
+static const char cross_uid_policy[] = "format_version: 1\n"
+									   "users: [{uid: 1000, name: alice, primary_gid: 10, home: /home/alice},"
+									   " {uid: 1001, name: bob, primary_gid: 10, home: /home/bob}]\n"
+									   "groups: [{gid: 10, name: users}, {gid: 40, name: operators, contains: [50]},"
+									   " {gid: 50, name: target}]\n" RETIRED;
+static const char removed_path_policy[] =
+		"format_version: 1\n"
+		"users: [{uid: 1000, name: alice, primary_gid: 10, home: /home/alice},"
+		" {uid: 1001, name: bob, primary_gid: 10, home: /home/bob}]\n"
+		"groups: [{gid: 10, name: users}, {gid: 40, name: operators}, {gid: 50, name: target}]\n" RETIRED;
+static cap_id_t hook_source, hook_target, hook_authenticator;
+
+static cap_id_t install_authenticator(void) {
+	cap_id_t source =
+			make_grant(SESSION_ENDPOINT, 1u, CAP_ID_INVALID, CALLER, IDENTITY_AUTHENTICATOR_RIGHTS | CAP_DELEGATE);
+	cap_id_t transferred;
+	cr_assert_eq(cap_delegate(source, PID, IDENTITY_AUTHENTICATOR_RIGHTS, &transferred), SYSCALL_STATUS_OK);
+	const struct identity_set_authenticator_request req = {
+		.header = {.op = IDENTITY_OP_SET_AUTHENTICATOR}, .authenticator = transferred
+	};
+	invoke(admin_cap, &req, sizeof(req), 0u);
+	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
+	return transferred;
+}
+
+static cap_id_t begin_elevation(cap_id_t source) {
+	cap_id_t transferred = proof(source, IDENTITY_CONTEXT_SOURCE_RIGHTS);
+	const struct identity_elevate_request req = {
+		.header = {.op = IDENTITY_OP_ELEVATE},
+		.source_context = transferred,
+		.gid = 50u,
+		.rights = CONTEXT_DEFAULT_RIGHTS,
+	};
+	response_status = (syscall_status_t)999u;
+	response_size = 0u;
+	invoke(public_cap, &req, sizeof(req), sizeof(struct identity_cap_response));
+	return transferred;
+}
+
+static void revoke_source_during_authentication(void) {
+	revoke_tree(hook_source);
+}
+
+static void change_target_during_authentication(void) {
+	bind_user(hook_target, IDENTITY_ID_INVALID);
+	bind_user(hook_target, 1000u);
+}
+
+static void remove_policy_path_during_authentication(void) {
+	cr_assert_eq(reload(removed_path_policy), SYSCALL_STATUS_OK);
+}
+
+static void replace_authenticator_during_authentication(void) {
+	hook_authenticator = install_authenticator();
+}
+
+static void setup_cross_uid(cap_id_t* source, cap_id_t* target) {
+	init(cross_uid_policy);
+	*source = context(10u);
+	*target = context(20u);
+	bind_group(*source, 40u);
+	bind_group(*target, 50u);
+	bind_user(*target, 1001u);
+}
+
+Test(identity_manager, authenticates_cross_uid_elevation_for_original_caller) {
+	cap_id_t source, target;
+	setup_cross_uid(&source, &target);
+	cap_id_t authenticator = install_authenticator();
+	cap_id_t transferred = begin_elevation(source);
+	watched_drop = transferred;
+	cr_assert_eq(worker_count, 1u);
+	cr_assert_eq(response_status, (syscall_status_t)999u);
+	cr_assert(live(transferred));
+
+	run_authentication_worker();
+	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
+	cr_assert_eq(authenticated_capability, authenticator);
+	cr_assert_eq(authenticated_uid, 1001u);
+	cr_assert_eq(authenticated_requester, CALLER);
+	cr_assert(live(last_issued));
+	cr_assert_not(live(transferred));
+	cr_assert_eq(watched_drop_count, 1u);
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, denies_cross_uid_without_authenticator_or_after_authentication_failure) {
+	cap_id_t source, target;
+	setup_cross_uid(&source, &target);
+	(void)begin_elevation(source);
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	cr_assert_eq(worker_count, 0u);
+
+	(void)install_authenticator();
+	authentication_status = SYSCALL_STATUS_DENIED;
+	(void)begin_elevation(source);
+	cr_assert_eq(worker_count, 1u);
+	run_authentication_worker();
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	cr_assert_eq(last_issued, CAP_ID_INVALID);
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, revalidates_source_proof_after_authentication) {
+	cap_id_t source, target;
+	setup_cross_uid(&source, &target);
+	(void)install_authenticator();
+	hook_source = source;
+	authentication_hook = revoke_source_during_authentication;
+	(void)begin_elevation(source);
+	run_authentication_worker();
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	cr_assert_eq(last_issued, CAP_ID_INVALID);
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, revalidates_target_binding_after_authentication) {
+	cap_id_t source, target;
+	setup_cross_uid(&source, &target);
+	(void)install_authenticator();
+	hook_target = target;
+	authentication_hook = change_target_during_authentication;
+	(void)begin_elevation(source);
+	run_authentication_worker();
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	cr_assert_eq(last_issued, CAP_ID_INVALID);
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, revalidates_policy_after_authentication) {
+	cap_id_t source, target;
+	setup_cross_uid(&source, &target);
+	(void)install_authenticator();
+	authentication_hook = remove_policy_path_during_authentication;
+	(void)begin_elevation(source);
+	run_authentication_worker();
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	cr_assert_eq(last_issued, CAP_ID_INVALID);
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, replacing_authenticator_invalidates_pending_authentication) {
+	cap_id_t source, target;
+	setup_cross_uid(&source, &target);
+	cap_id_t old = install_authenticator();
+	authentication_hook = replace_authenticator_during_authentication;
+	(void)begin_elevation(source);
+	run_authentication_worker();
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	cr_assert_not(live(old));
+	cr_assert(live(hook_authenticator));
+	cr_assert_eq(last_issued, CAP_ID_INVALID);
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, authenticator_requires_admin_write_and_direct_delegation) {
+	init(cross_uid_policy);
+	cap_id_t source =
+			make_grant(SESSION_ENDPOINT, 1u, CAP_ID_INVALID, CALLER, IDENTITY_AUTHENTICATOR_RIGHTS | CAP_DELEGATE);
+	cap_id_t transferred;
+	cr_assert_eq(cap_delegate(source, PID, IDENTITY_AUTHENTICATOR_RIGHTS, &transferred), SYSCALL_STATUS_OK);
+	struct identity_set_authenticator_request req = {
+		.header = {.op = IDENTITY_OP_SET_AUTHENTICATOR}, .authenticator = transferred
+	};
+	invoke(public_cap, &req, sizeof(req), 0u);
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	cap_rights_t saved = grants[admin_cap].rights;
+	grants[admin_cap].rights = CAP_CALL | CAP_READ;
+	invoke(admin_cap, &req, sizeof(req), 0u);
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	grants[admin_cap].rights = saved;
+	invoke(admin_cap, &req, sizeof(req), 0u);
+	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
+	req.authenticator = CAP_ID_INVALID;
+	invoke(admin_cap, &req, sizeof(req), 0u);
+	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
+	cr_assert_not(live(transferred));
+	identity_manager_destroy(&manager);
+}
+
+static void revoke_authenticator_during_authentication(void) {
+	revoke_tree(hook_authenticator);
+}
+
+static void shutdown_during_authentication(void) {
+	identity_manager_destroy(&manager);
+}
+
+static void change_source_during_authentication(void) {
+	bind_user(hook_source, 1000u);
+}
+
+Test(identity_manager, authenticates_when_both_uids_are_present_and_differ) {
+	cap_id_t source, target;
+	setup_cross_uid(&source, &target);
+	bind_user(source, 1000u);
+	(void)install_authenticator();
+	(void)begin_elevation(source);
+	cr_assert_eq(worker_count, 1u);
+	run_authentication_worker();
+	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
+	cr_assert_eq(authenticated_uid, 1001u);
+	cr_assert(live(last_issued));
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, same_uid_and_virtual_targets_do_not_prompt) {
+	cap_id_t source, target;
+	setup_cross_uid(&source, &target);
+	bind_user(source, 1001u);
+	cr_assert(live(acquire(source, IDENTITY_OP_ELEVATE, 50u)));
+	cr_assert_eq(worker_count, 0u);
+	bind_user(target, IDENTITY_ID_INVALID);
+	bind_user(source, IDENTITY_ID_INVALID);
+	cr_assert(live(acquire(source, IDENTITY_OP_ELEVATE, 50u)));
+	cr_assert_eq(worker_count, 0u);
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, revoked_authenticator_cannot_complete_elevation) {
+	cap_id_t source, target;
+	setup_cross_uid(&source, &target);
+	hook_authenticator = install_authenticator();
+	authentication_hook = revoke_authenticator_during_authentication;
+	(void)begin_elevation(source);
+	run_authentication_worker();
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	cr_assert_eq(last_issued, CAP_ID_INVALID);
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, revocation_during_issue_retracts_authenticated_elevation) {
+	cap_id_t source, target;
+	setup_cross_uid(&source, &target);
+	revoke_during_issue = install_authenticator();
+	(void)begin_elevation(source);
+	run_authentication_worker();
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	cr_assert_neq(last_issued, CAP_ID_INVALID);
+	cr_assert_not(live(last_issued));
+	cr_assert_not(live(last_anchor));
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, shutdown_during_authentication_releases_the_source_proof) {
+	cap_id_t source, target;
+	setup_cross_uid(&source, &target);
+	(void)install_authenticator();
+	cap_id_t proof = begin_elevation(source);
+	authentication_hook = shutdown_during_authentication;
+	run_authentication_worker();
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	cr_assert_not(live(proof));
+	cr_assert_eq(manager.authentication_workers, 0u);
+}
+
+Test(identity_manager, source_binding_changes_invalidate_pending_elevation) {
+	cap_id_t source, target;
+	setup_cross_uid(&source, &target);
+	(void)install_authenticator();
+	hook_source = source;
+	authentication_hook = change_source_during_authentication;
+	(void)begin_elevation(source);
+	run_authentication_worker();
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	cr_assert_eq(last_issued, CAP_ID_INVALID);
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, authentication_workers_are_bounded) {
+	cap_id_t source, target;
+	setup_cross_uid(&source, &target);
+	(void)install_authenticator();
+	for (size_t i = 0u; i < IDENTITY_MAX_AUTH_WORKERS; i++) {
+		(void)begin_elevation(source);
+		cr_assert_eq(response_status, (syscall_status_t)999u);
+	}
+	cr_assert_eq(worker_count, IDENTITY_MAX_AUTH_WORKERS);
+	cap_id_t overflow_proof = begin_elevation(source);
+	cr_assert_eq(response_status, SYSCALL_STATUS_UNAVAILABLE);
+	cr_assert_not(live(overflow_proof));
+	while (worker_count != 0u) run_authentication_worker();
+	cr_assert_eq(manager.authentication_workers, 0u);
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, failed_authentication_worker_start_releases_the_source_proof) {
+	cap_id_t source, target;
+	setup_cross_uid(&source, &target);
+	(void)install_authenticator();
+	fail_worker_start = true;
+	cap_id_t proof = begin_elevation(source);
+	cr_assert_eq(response_status, SYSCALL_STATUS_FAILED);
+	cr_assert_not(live(proof));
+	cr_assert_eq(manager.authentication_workers, 0u);
+	cr_assert_eq(worker_count, 0u);
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, failed_authenticated_reply_revokes_the_new_grant) {
+	cap_id_t source, target;
+	setup_cross_uid(&source, &target);
+	(void)install_authenticator();
+	(void)begin_elevation(source);
+	reject_reply = true;
+	run_authentication_worker();
+	cr_assert_neq(last_issued, CAP_ID_INVALID);
+	cr_assert_not(live(last_issued));
+	cr_assert_not(live(last_anchor));
+	reject_reply = false;
+	identity_manager_destroy(&manager);
+}
+
+Test(identity_manager, refuses_indirect_or_overprivileged_authenticator_grants) {
+	init(cross_uid_policy);
+	cap_id_t source =
+			make_grant(SESSION_ENDPOINT, 1u, CAP_ID_INVALID, CALLER, IDENTITY_AUTHENTICATOR_RIGHTS | CAP_DELEGATE);
+	cap_id_t indirect_parent =
+			make_grant(SESSION_ENDPOINT, 1u, source, SESSION_PID, IDENTITY_AUTHENTICATOR_RIGHTS | CAP_DELEGATE);
+	cap_id_t indirect = make_grant(SESSION_ENDPOINT, 1u, indirect_parent, PID, IDENTITY_AUTHENTICATOR_RIGHTS);
+	struct identity_set_authenticator_request req = {
+		.header = {.op = IDENTITY_OP_SET_AUTHENTICATOR}, .authenticator = indirect
+	};
+	invoke(admin_cap, &req, sizeof(req), 0u);
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	req.authenticator = make_grant(SESSION_ENDPOINT, 1u, source, PID, IDENTITY_AUTHENTICATOR_RIGHTS | CAP_DELEGATE);
+	invoke(admin_cap, &req, sizeof(req), 0u);
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
 	identity_manager_destroy(&manager);
 }
