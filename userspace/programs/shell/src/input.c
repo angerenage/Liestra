@@ -5,6 +5,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <runtime/tty_session.h>
+
 #include "editor.h"
 #include "shell.h"
 
@@ -186,8 +188,21 @@ enum shell_input_result shell_read_line(struct shell* shell, char* line, size_t 
 			break;
 		}
 		if (byte == 0x03u) {
+			syscall_status_t copied = tty_session_copy_selection(shell->tty_cap);
+			if (copied == SYSCALL_STATUS_OK) continue;
+			if (copied != SYSCALL_STATUS_UNAVAILABLE) {
+				input_result = SHELL_INPUT_FAILED;
+				break;
+			}
 			input_result = shell_line_editor_interrupt(&editor) ? SHELL_INPUT_INTERRUPTED : SHELL_INPUT_FAILED;
 			break;
+		}
+		if (byte == 0x16u) {
+			if (!shell_line_editor_paste(&editor)) {
+				input_result = SHELL_INPUT_FAILED;
+				break;
+			}
+			continue;
 		}
 		if (byte == 0x01u) {
 			if (!shell_line_editor_select_all(&editor)) {

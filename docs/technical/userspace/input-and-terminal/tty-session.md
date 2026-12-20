@@ -1,51 +1,48 @@
 # TTY session and foreground ownership
 
-`userspace/programs/tty_session/src/session.c` places process ownership and foreground policy in front of the terminal Stream. It is the only component that interprets the terminal interrupt Signal as a request to terminate a process.
+`userspace/programs/tty_session/` provides the single system TTY as a bidirectional Stream with native terminal attributes. The service provides a line discipline and access to the framebuffer terminal. Its protocol is independent of a platform's `struct termios`, allowing a later compatibility layer to map supported POSIX operations onto it.
 
-## Startup and capability boundary
+## Capabilities and startup
 
-Init launches the TTY session with the terminal as standard input and grants `TERMINAL_TTY_RIGHTS`, including manage. `tty_session_run()` retains that startup grant, creates an input-space Signal and service channel, acquires the terminal interrupt Signal, and discards old terminal input.
+Init launches the TTY with a privileged terminal capability and waits for `io/tty@1.0/default`. The registry gives ordinary clients call, read, and write rights. Init can grant a foreground controller additional manage and delegate rights, and can grant a trusted owner execute rights for acquiring exclusive access. All calls require call rights.
 
-The service advertises `io/tty@1.0/default`. Ordinary registry clients receive call and read rights. Init grants the controlling shell `TTY_SESSION_CONTROL_RIGHTS`, which add manage and delegate. The TTY session does not identify one privileged PID. Any holder of a manage grant can change foreground ownership.
+Read, write, and attribute operations use the TTY capability. A controller selects the foreground process and manages terminal selection and clipboard contents. Terminal dimensions, cursor, selection, and clipboard queries are forwarded through the TTY. The terminal still advertises output and metadata rights directly. Upstream input services also retain their public event grants.
 
-The service forwards terminal dimensions, cursor, selection, and clipboard operations. Read-only metadata and clipboard retrieval require read rights. Selection and clipboard mutation plus foreground operations require manage rights. Clients never receive the underlying terminal capability.
+With no selected foreground process, reads require a controller grant. When a foreground PID is selected, reads must come from that PID. Writes and attribute changes are available to ordinary clients unless an exclusive lease is active.
 
-## Input queue and reads
+## Attributes and input
 
-One detached input thread performs one-byte blocking reads from the terminal. It places bytes in a 4096-byte ring and replies to pending TTY reads. A full ring blocks that worker on `input_space_cap`, which provides backpressure from the TTY ring to the terminal Stream.
+`struct tty_attributes` contains input, output, and local flags, five configurable control characters, and the minimum and timeout values for noncanonical reads. `TTY_CONTROL_DISABLED` disables a control character. Unrecognized flag bits and nonzero reserved fields are rejected.
 
-The server retains at most 64 pending reads. With no foreground child, only a manage grant can read, which lets the controlling shell consume input. With a foreground PID, only calls authenticated as that PID may read. Other callers receive unavailable.
+The default enables canonical input, echo, erase echo, interrupt processing, carriage-return to newline conversion, and newline to carriage-return/newline output conversion. Canonical reads complete at newline, the configured end-of-line character, or EOF. Erase removes one UTF-8 character from the unfinished line and kill removes the unfinished line. EOF after input completes that input. EOF at the start of a line completes a read with zero bytes.
 
-Pending reads remain ordered. If the head belongs to a process that is no longer foreground, later requests cannot pass it. Foreground transitions reject all pending reads with unavailable before accepting input for the new epoch.
+When canonical mode is disabled, `minimum` and `timeout_deciseconds` control a read, with the minimum limited by the requested size:
 
-## Foreground transition
+| Minimum | Timeout | Completion |
+| --- | --- | --- |
+| zero | zero | Immediately, with any available bytes. |
+| zero | nonzero | On the first byte or expiry of a timer started by the read. |
+| nonzero | zero | When the minimum number of bytes is available. |
+| nonzero | nonzero | At the minimum, or after an inter-byte timer expires following the first byte. Each new byte restarts that timer. |
 
-The shell uses a two-stage transition because it knows the prepared process ID before `RUN` returns process control:
+The timer is serviced at 100 ms intervals. Echo and newline echo are separately controlled. Disabling echo also hides the terminal's text-composition preedit overlay. Output processing currently supports newline to carriage-return/newline translation. The line discipline retains at most 4096 bytes. New ordinary bytes that cannot fit are discarded, while configured editing and interrupt characters remain effective.
 
-1. `tty_session_begin_foreground()` supplies the prepared PID.
-2. The session pauses ingestion, increments `input_epoch`, asks the terminal to discard input, rejects pending reads, records the PID, and notifies the input worker to resume before reporting success.
-3. The shell delegates TTY read rights to the prepared process and starts it through the loader.
-4. `tty_session_attach_foreground()` delegates process call, read, and destroy rights to the TTY owner.
-5. The session verifies that the supplied process capability names the selected PID, starts a bounded process monitor, then assumes ownership after its success reply is delivered.
+`TTY_ATTRIBUTES_NOW` applies a set immediately. `TTY_ATTRIBUTES_DRAIN` waits behind previous output, which is synchronous in the current implementation. `TTY_ATTRIBUTES_FLUSH` also discards queued input before applying the attributes. Attribute changes reject pending reads so callers can retry under the new mode. `TTY_FLUSH_INPUT` discards both TTY and upstream terminal input and rejects pending reads. `TTY_FLUSH_OUTPUT` waits behind prior output. There is no separate output queue to discard.
 
-If launch fails after begin, the shell calls restore. `tty_session_restore_foreground()` repeats the pause and discard boundary, rejects pending calls, clears the PID, drops the retained process capability, and notifies the input worker before reporting success.
+The configurable interrupt character terminates the selected foreground process when signal processing is enabled. If a controller has selected a PID but has not yet supplied its process capability, the interrupt is remembered until attachment. With no foreground child, the character is delivered to the controller as input. The shell disables canonical processing and echo while its own line editor is active, then restores its saved attributes for a foreground program and returns to editor mode afterward. Copy and paste remain shell editor actions.
 
-The process monitor checks the retained process every 100 ms without attempting a second exclusive join. Once the process has no threads or its capability has been invalidated, the monitor performs the same pause, discard, pending-read rejection, capability retirement, and input-resume boundary as restore. An explicit restore and the monitor are serialized, so only the transition that still owns the matching PID and capability can clear it.
+## Foreground transitions
 
-## Interrupt delivery
+The controller calls `BEGIN_FOREGROUND` with a prepared child PID before starting it, then calls `ATTACH_FOREGROUND` with a process capability after launch. A monitor notices a terminated foreground process. Explicit restoration and monitor cleanup pause ingestion, discard input on both sides of the terminal boundary, reject pending reads, and release the process capability. An input epoch prevents an outstanding terminal read from carrying old bytes into a new foreground generation.
 
-A second detached thread waits on the terminal interrupt Signal independently of byte-ring backpressure. Interrupt generations are nonzero wrapping counters. The session ignores generations at or before the most recent discard boundary.
+## Exclusive ownership
 
-With no foreground child, an interrupt becomes byte `0x03` in the shell input ring. With a foreground PID, pending reads are rejected and the session calls `process_kill()` with `PROCESS_EXIT_SYSTEM_INTERRUPTED`.
+A trusted holder of owner rights can request a lease by directly delegating a read proof of its own process. The TTY validates that proof against the caller, saves the current attributes, clears queued input and pending reads, and returns a nondelegable lease bound to the caller PID. While it is active, all operations through ordinary TTY grants return unavailable. The owner uses the lease for input, output, and attributes. A second owner cannot acquire a lease until the first ends.
 
-An interrupt can arrive after begin but before attach. `foreground_interrupt_pending` records it and kills the process as soon as the process capability arrives. `busy_process_cap` and `retired_process_cap` prevent restore from dropping a capability while the interrupt thread is using it. `finish_process_interrupt()` then releases a retired capability or processes a pending interrupt for a replacement foreground capability.
+Releasing the lease, dropping its last grant, or terminating the owner restores the saved attributes, discards input, and revokes the lease. A bounded monitor checks for owner or lease loss. A failed acquisition reply rolls the lease back. Terminal rendering, existing screen contents, selection, and clipboard contents are not saved as part of the attribute snapshot.
 
-Unavailable and bad-argument results from killing an already destroyed process are tolerated. Other kill failures are diagnostic and do not terminate the TTY session.
+Init supplies the framebuffer terminal for shell stdout and stderr when it is available. Programs can write through a TTY capability to use its output attributes. A lease restricts TTY calls, while direct terminal output and upstream input grants remain accessible.
 
-## Fatal failures
-
-`fail_session()` kills the TTY process when either worker loses its terminal input or Signal path. Server receive, reply, and activity-wait failures return from `tty_session_run()`. Init monitors the process and schedules a restart.
-
-There is no graceful service shutdown path. Process teardown cancels outstanding capability calls and removes advertisements. A restarted session begins by discarding terminal input and recording the terminal's current interrupt generation.
+This native interface implements a useful termios-inspired subset. POSIX compatibility, terminal job-control signals beyond interrupt, login, and multiple TTYs are outside the current implementation.
 
 Continue with [concurrency and failure handling](concurrency-failures-and-tests.md) or return to the [chapter index](index.md).

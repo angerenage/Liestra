@@ -81,6 +81,7 @@ enum shell_program_result shell_run_program(struct shell* shell, const char* com
 	syscall_status_t status;
 	enum shell_program_result result = SHELL_PROGRAM_FAILED;
 	bool foreground_selected = false;
+	bool application_mode = false;
 
 	if (out_exit_code != NULL) *out_exit_code = PROCESS_EXIT_SYSTEM_UNKNOWN;
 	if (shell == NULL || shell->vfs_cap == CAP_ID_INVALID || command == NULL || command_size == 0u ||
@@ -115,6 +116,8 @@ enum shell_program_result shell_run_program(struct shell* shell, const char* com
 	};
 	for (size_t i = 0u; i < PROCESS_STARTUP_CAP_COUNT; i++)
 		if (capabilities[i].capability == CAP_ID_INVALID) capabilities[i].rights = 0u;
+	if (!shell_set_editor_mode(shell, false)) goto cleanup;
+	application_mode = true;
 	status = tty_session_begin_foreground(shell->tty_cap, loaded.process_id);
 	if (status != SYSCALL_STATUS_OK) goto cleanup;
 	foreground_selected = true;
@@ -135,6 +138,7 @@ enum shell_program_result shell_run_program(struct shell* shell, const char* com
 cleanup:
 	if (foreground_selected && tty_session_restore_foreground(shell->tty_cap) != SYSCALL_STATUS_OK)
 		result = SHELL_PROGRAM_FAILED;
+	if (application_mode && !shell_set_editor_mode(shell, true)) result = SHELL_PROGRAM_FAILED;
 	if (executable.capability != CAP_ID_INVALID) (void)cap_drop(executable.capability);
 	if (loaded.load_cap != CAP_ID_INVALID) (void)program_cancel(loaded.load_cap);
 	stop_process(&running);
@@ -152,6 +156,7 @@ enum shell_program_result shell_pipeline_start_program(struct shell* shell, cons
 	char path[SHELL_PATH_CAPACITY];
 	size_t path_size;
 	bool selected = false;
+	bool application_mode = false;
 	enum shell_program_result result = SHELL_PROGRAM_FAILED;
 	if (out_process == NULL) return result;
 	*out_process = CAP_ID_INVALID;
@@ -173,8 +178,9 @@ enum shell_program_result shell_pipeline_start_program(struct shell* shell, cons
 		goto cleanup;
 	(void)cap_drop(executable.capability);
 	executable.capability = CAP_ID_INVALID;
-	caps[PROCESS_STARTUP_CAP_STDIN] =
-			(struct program_capability_argument){.capability = input, .rights = CAP_CALL | CAP_READ};
+	caps[PROCESS_STARTUP_CAP_STDIN] = (struct program_capability_argument){
+		.capability = input, .rights = input == shell->tty_cap ? TTY_SESSION_INPUT_RIGHTS : CAP_CALL | CAP_READ
+	};
 	caps[PROCESS_STARTUP_CAP_STDOUT] =
 			(struct program_capability_argument){.capability = output, .rights = CAP_CALL | CAP_WRITE};
 	caps[PROCESS_STARTUP_CAP_STDERR] =
@@ -185,6 +191,8 @@ enum shell_program_result shell_pipeline_start_program(struct shell* shell, cons
 	for (size_t i = 0u; i < PROCESS_STARTUP_CAP_COUNT; i++)
 		if (caps[i].capability == CAP_ID_INVALID) caps[i].rights = 0u;
 	if (foreground) {
+		if (!shell_set_editor_mode(shell, false)) goto cleanup;
+		application_mode = true;
 		if (tty_session_begin_foreground(shell->tty_cap, loaded.process_id) != SYSCALL_STATUS_OK) goto cleanup;
 		selected = true;
 	}
@@ -199,9 +207,11 @@ enum shell_program_result shell_pipeline_start_program(struct shell* shell, cons
 	*out_process = running.process_cap;
 	running.process_cap = CAP_ID_INVALID;
 	selected = false; /* Foreground remains selected until caller restores it. */
+	application_mode = false;
 	result = SHELL_PROGRAM_OK;
 cleanup:
 	if (selected) (void)tty_session_restore_foreground(shell->tty_cap);
+	if (application_mode) (void)shell_set_editor_mode(shell, true);
 	if (executable.capability != CAP_ID_INVALID) (void)cap_drop(executable.capability);
 	if (loaded.load_cap != CAP_ID_INVALID) (void)program_cancel(loaded.load_cap);
 	if (running.thread_cap != CAP_ID_INVALID) (void)cap_drop(running.thread_cap);

@@ -27,8 +27,11 @@ syscall_status_t terminal_get_clipboard(cap_id_t terminal_cap, void* buffer, siz
 /* Atomically replace the terminal-owned plain-text clipboard. */
 syscall_status_t terminal_set_clipboard(cap_id_t terminal_cap, const void* text, size_t size);
 
-/* Acquire the terminal's coalesced interrupt notification signal. */
-syscall_status_t terminal_acquire_interrupt_signal(cap_id_t terminal_cap, cap_id_t* out_signal_cap);
+/* Discard buffered terminal input. */
+syscall_status_t terminal_discard_input(cap_id_t terminal_cap);
 
-/* Discard buffered input and return the interrupt generation at that boundary. */
-syscall_status_t terminal_discard_input(cap_id_t terminal_cap, uint64_t* out_interrupt_generation);
+/* Copy the active selection to the clipboard. */
+syscall_status_t terminal_copy_selection(cap_id_t terminal_cap);
+
+/* Enable pre-edit rendering, or suppress it when terminal echo is disabled. */
+syscall_status_t terminal_set_preedit_enabled(cap_id_t terminal_cap, bool enabled);

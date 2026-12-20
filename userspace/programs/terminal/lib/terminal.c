@@ -7,6 +7,22 @@
 #include <system/capability.h>
 #include <runtime/terminal.h>
 
+syscall_status_t terminal_copy_selection(cap_id_t terminal_cap) {
+	const struct terminal_copy_selection_request request = {.header = {.op = TERMINAL_OP_COPY_SELECTION}};
+	size_t size = 0u;
+	syscall_status_t status = cap_call(terminal_cap, &request, sizeof(request), NULL, 0u, &size);
+	return status == SYSCALL_STATUS_OK && size != 0u ? SYSCALL_STATUS_FAILED : status;
+}
+
+syscall_status_t terminal_set_preedit_enabled(cap_id_t terminal_cap, bool enabled) {
+	const struct terminal_set_preedit_enabled_request request = {
+		.header = {.op = TERMINAL_OP_SET_PREEDIT_ENABLED}, .enabled = enabled ? 1u : 0u
+	};
+	size_t size = 0u;
+	syscall_status_t status = cap_call(terminal_cap, &request, sizeof(request), NULL, 0u, &size);
+	return status == SYSCALL_STATUS_OK && size != 0u ? SYSCALL_STATUS_FAILED : status;
+}
+
 static bool clipboard_text_valid(const uint8_t* text, size_t size) {
 	size_t offset = 0u;
 
@@ -183,38 +199,14 @@ syscall_status_t terminal_set_clipboard(cap_id_t terminal_cap, const void* text,
 	return response_size == 0u ? SYSCALL_STATUS_OK : SYSCALL_STATUS_FAILED;
 }
 
-syscall_status_t terminal_acquire_interrupt_signal(cap_id_t terminal_cap, cap_id_t* out_signal_cap) {
-	const struct terminal_acquire_interrupt_signal_request request = {
-		.header = {.op = TERMINAL_OP_ACQUIRE_INTERRUPT_SIGNAL},
-	};
-	struct terminal_acquire_interrupt_signal_response response = {.capability = CAP_ID_INVALID};
-	size_t response_size = 0u;
-
-	if (terminal_cap == CAP_ID_INVALID || out_signal_cap == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
-	*out_signal_cap = CAP_ID_INVALID;
-	syscall_status_t status =
-			cap_call(terminal_cap, &request, sizeof(request), &response, sizeof(response), &response_size);
-	if (status != SYSCALL_STATUS_OK) return status;
-	if (response_size != sizeof(response) || response.capability == CAP_ID_INVALID) {
-		if (response.capability != CAP_ID_INVALID) (void)cap_drop(response.capability);
-		return SYSCALL_STATUS_FAILED;
-	}
-	*out_signal_cap = response.capability;
-	return SYSCALL_STATUS_OK;
-}
-
-syscall_status_t terminal_discard_input(cap_id_t terminal_cap, uint64_t* out_interrupt_generation) {
+syscall_status_t terminal_discard_input(cap_id_t terminal_cap) {
 	const struct terminal_discard_input_request request = {
 		.header = {.op = TERMINAL_OP_DISCARD_INPUT},
 	};
-	struct terminal_discard_input_response response;
 	size_t response_size = 0u;
 
-	if (terminal_cap == CAP_ID_INVALID || out_interrupt_generation == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
-	syscall_status_t status =
-			cap_call(terminal_cap, &request, sizeof(request), &response, sizeof(response), &response_size);
+	if (terminal_cap == CAP_ID_INVALID) return SYSCALL_STATUS_BAD_ARGUMENT;
+	syscall_status_t status = cap_call(terminal_cap, &request, sizeof(request), NULL, 0u, &response_size);
 	if (status != SYSCALL_STATUS_OK) return status;
-	if (response_size != sizeof(response)) return SYSCALL_STATUS_FAILED;
-	*out_interrupt_generation = response.interrupt_generation;
-	return SYSCALL_STATUS_OK;
+	return response_size == 0u ? SYSCALL_STATUS_OK : SYSCALL_STATUS_FAILED;
 }

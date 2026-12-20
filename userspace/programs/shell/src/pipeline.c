@@ -263,6 +263,10 @@ cleanup:
 		diagnostic(NULL, "unable to restore foreground terminal");
 		ok = false;
 	}
+	if (foreground && !shell_set_editor_mode(shell, true)) {
+		diagnostic(NULL, "unable to restore shell terminal attributes");
+		ok = false;
+	}
 	for (size_t i = 0u; i < count - 1u; i++) {
 		shell_pipe_drop(&pairs[i].read_cap);
 		shell_pipe_drop(&pairs[i].write_cap);

@@ -12,7 +12,7 @@ The keyboard controller follows the same model, with a repeat thread that update
 
 Text translation and controller reconnection run on the main thread. The server thread protects the retained text ring with `text_input.lock`. Per-keyboard composition state does not need that lock because the server never accesses it.
 
-The terminal server, text worker, and pointer worker share rendered state under `terminal.lock`. The terminal-input byte ring has a separate lock. Current paths do not hold both locks while blocking. The TTY session similarly releases `session.lock` before terminal calls, Signal waits, process kills, and capability drops.
+The terminal server, text worker, and pointer worker share rendered state under `terminal.lock`. The terminal-input byte ring has a separate lock. Preedit changes take the input lock before the terminal lock. The TTY releases `session.lock` before terminal calls, Signal waits, process kills, and capability drops. A separate transition lock serializes foreground and exclusive changes with terminal writes and attribute changes.
 
 All locks are busy-wait spin locks implemented with atomic test-and-set. They provide mutual exclusion but no fairness.
 
@@ -51,7 +51,7 @@ Important fixed limits include:
 | Terminal glyph cache | 512 entries |
 | Text layout file | 1 MiB |
 
-Event rings evict complete frames and report gaps. TTY input applies backpressure rather than evicting bytes.
+Event rings evict complete frames and report gaps. The TTY retains at most 4096 input bytes and discards new ordinary bytes that do not fit. Editing and interrupt characters are still processed when the queue is full.
 
 ## Restart limits
 
@@ -59,8 +59,8 @@ Event rings evict complete frames and report gaps. TTY input applies backpressur
 
 ## Test coverage
 
-There are no focused native tests under `test/` for the shared input protocol, input manager, keyboard controller, LDML parser, text input, terminal renderer, terminal input conversion, or TTY session.
+The `tty_client`, `tty_discipline`, and `tty_server` hosted tests cover client request and response validation, canonical editing and EOF, configurable controls, noncanonical timing, exclusive access, process and lease loss, and failed replies.
 
-Capability, Signal, channel, process, registry, and userspace-loader tests cover underlying mechanisms but not these composed service flows. Current validation comes from provider and client-side checks in the implementations themselves. History gaps, malformed providers, reconnects, foreground races, interrupt during attach, input overflow, renderer rollback, and worker failure need dedicated coverage.
+Capability, Signal, channel, process, registry, and userspace-loader tests cover underlying mechanisms. The complete input and terminal service chain also needs end-to-end coverage for history gaps, malformed providers, reconnects, foreground races, renderer rollback, and worker failure.
 
 Return to the [userspace input and terminal index](index.md).

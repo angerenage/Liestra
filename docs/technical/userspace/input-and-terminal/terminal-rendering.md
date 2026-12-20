@@ -4,7 +4,7 @@
 
 ## Framebuffer and font lifetime
 
-Init launches the terminal with one framebuffer capability. `main()` queries its format, maps the framebuffer, validates the returned offset and size, then constructs `struct terminal`. The framebuffer capability is dropped after mapping. The Mapping capability remains owned by the process and is unmapped during normal cleanup.
+Init launches the terminal with a framebuffer capability. `main()` queries the framebuffer format, maps it, validates the returned offset and size, then constructs `struct terminal`. The framebuffer capability is dropped after mapping. The Mapping capability remains owned by the process and is unmapped during normal cleanup.
 
 `terminal_create()` accepts only the RGB memory model and validates channel masks, pitch, dimensions, and byte sizes. It loads `/boot/CommitMono.otf` through the userspace file API, initializes FreeType at 18 pixels, and derives a fixed cell size from the `M` advance and face metrics. A framebuffer too small for one cell is rejected.
 
@@ -20,11 +20,11 @@ The framebuffer mapping, terminal object, font, cache, cells, history, and clipb
 
 ## Publication and rights
 
-`advertise_terminal()` queries its process identity, publishes object `1`, and releases the temporary self, address-space, and main-thread grants before returning. Ordinary registry clients receive call, read, write, and delegate rights. The registry retains manage rights so init can grant `TERMINAL_TTY_RIGHTS` to the TTY session.
+`advertise_terminal()` queries its process identity, publishes object `1`, and releases the temporary self, address-space, and main-thread grants before returning. Ordinary registry clients receive call, read, write, and delegate rights. The registry retains the manage and delegation rights needed for init to grant `TERMINAL_TTY_RIGHTS` to the TTY session.
 
-Read and write are generic Stream operations. Read is implemented by the terminal input subsystem and requires manage authority, which is retained by the TTY session. Write calls `terminal_write()` and returns a successful short count when rendering fails after consuming a prefix. Failure with no progress returns failed.
+Read and write are generic Stream operations. Reads require manage authority, while writes require write authority. The TTY holds both rights. Write calls `terminal_write()` and returns a successful short count when rendering fails after consuming a prefix. Failure with no progress returns failed.
 
-Metadata and clipboard reads require read rights. Selection and clipboard mutation require write rights. Acquiring the interrupt Signal and discarding buffered input require manage rights.
+Metadata and clipboard reads require read rights. Selection and clipboard mutation require write rights. Discarding buffered input requires manage rights.
 
 ## Rendering state
 

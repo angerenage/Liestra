@@ -6,6 +6,7 @@
 
 #include <protocol/tty_session.h>
 #include <system/capability.h>
+#include <system/process.h>
 #include <runtime/registry.h>
 #include <runtime/tty_session.h>
 
@@ -138,6 +139,11 @@ syscall_status_t tty_session_clear_selection(cap_id_t session_cap) {
 	return fixed_call(session_cap, &request, sizeof(request), NULL, 0u);
 }
 
+syscall_status_t tty_session_copy_selection(cap_id_t session_cap) {
+	const struct tty_session_copy_selection_request request = {.header = {.op = TTY_SESSION_OP_COPY_SELECTION}};
+	return fixed_call(session_cap, &request, sizeof(request), NULL, 0u);
+}
+
 syscall_status_t tty_session_get_clipboard(cap_id_t session_cap, void* buffer, size_t capacity, size_t* out_size) {
 	const struct tty_session_get_clipboard_request request = {
 		.header = {.op = TTY_SESSION_OP_GET_CLIPBOARD},
@@ -230,4 +236,53 @@ syscall_status_t tty_session_restore_foreground(cap_id_t session_cap) {
 		.header = {.op = TTY_SESSION_OP_RESTORE_FOREGROUND},
 	};
 	return fixed_call(session_cap, &request, sizeof(request), NULL, 0u);
+}
+
+syscall_status_t tty_session_get_attributes(cap_id_t tty, struct tty_attributes* out) {
+	const struct tty_session_get_attributes_request request = {.header = {.op = TTY_SESSION_OP_GET_ATTRIBUTES}};
+	if (out == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
+	return fixed_call(tty, &request, sizeof(request), out, sizeof(*out));
+}
+
+syscall_status_t tty_session_set_attributes(
+		cap_id_t tty, enum tty_attribute_action action, const struct tty_attributes* attributes) {
+	if (attributes == NULL || (unsigned)action > TTY_ATTRIBUTES_FLUSH) return SYSCALL_STATUS_BAD_ARGUMENT;
+	const struct tty_session_set_attributes_request request = {
+		.header = {.op = TTY_SESSION_OP_SET_ATTRIBUTES}, .action = action, .attributes = *attributes
+	};
+	return fixed_call(tty, &request, sizeof(request), NULL, 0u);
+}
+
+syscall_status_t tty_session_flush(cap_id_t tty, uint32_t queues) {
+	if (queues == 0u || (queues & ~(TTY_FLUSH_INPUT | TTY_FLUSH_OUTPUT)) != 0u) return SYSCALL_STATUS_BAD_ARGUMENT;
+	const struct tty_session_flush_request request = {.header = {.op = TTY_SESSION_OP_FLUSH}, .queues = queues};
+	return fixed_call(tty, &request, sizeof(request), NULL, 0u);
+}
+
+syscall_status_t tty_session_acquire_exclusive(cap_id_t owner, process_id_t tty_pid, cap_id_t* out_lease) {
+	if (owner == CAP_ID_INVALID || tty_pid == PROCESS_PID_INVALID || out_lease == NULL)
+		return SYSCALL_STATUS_BAD_ARGUMENT;
+	*out_lease = CAP_ID_INVALID;
+	struct self_info self = {0};
+	syscall_status_t status = process_self_info(&self);
+	if (status != SYSCALL_STATUS_OK) return status;
+	if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
+	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
+	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
+
+	struct tty_session_acquire_exclusive_request request = {.header = {.op = TTY_SESSION_OP_ACQUIRE_EXCLUSIVE}};
+	struct tty_session_acquire_exclusive_response response = {0};
+	status = cap_delegate(self.self_cap, tty_pid, CAP_CALL | CAP_READ, &request.process_cap);
+	if (status == SYSCALL_STATUS_OK) status = fixed_call(owner, &request, sizeof(request), &response, sizeof(response));
+	if (status == SYSCALL_STATUS_OK && response.lease == CAP_ID_INVALID) status = SYSCALL_STATUS_FAILED;
+	if (status != SYSCALL_STATUS_OK && request.process_cap != CAP_ID_INVALID) (void)cap_revoke(request.process_cap, 0u);
+	if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
+	if (status != SYSCALL_STATUS_OK) return status;
+	*out_lease = response.lease;
+	return SYSCALL_STATUS_OK;
+}
+
+syscall_status_t tty_session_release_exclusive(cap_id_t lease) {
+	const struct tty_session_release_exclusive_request request = {.header = {.op = TTY_SESSION_OP_RELEASE_EXCLUSIVE}};
+	return fixed_call(lease, &request, sizeof(request), NULL, 0u);
 }

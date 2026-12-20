@@ -44,6 +44,7 @@ static bool dispatch_request(
 	if (terminal == NULL || call->object_id != TERMINAL_SERVICE_OBJECT_ID || data == NULL ||
 			call->request_size < sizeof(header))
 		return reply_request(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
+	if ((call->rights & CAP_CALL) == 0u) return reply_request(call, NULL, 0u, SYSCALL_STATUS_DENIED);
 	memcpy(&header, data, sizeof(header));
 	if (header.op == TERMINAL_OP_GET_INFO) {
 		struct terminal_get_info_response info;
@@ -128,27 +129,34 @@ static bool dispatch_request(
 			return reply_request(call, NULL, 0u, SYSCALL_STATUS_FAILED);
 		return reply_request(call, NULL, 0u, SYSCALL_STATUS_OK);
 	}
-	if (header.op == TERMINAL_OP_ACQUIRE_INTERRUPT_SIGNAL) {
-		struct terminal_acquire_interrupt_signal_response response = {.capability = CAP_ID_INVALID};
-		if ((call->rights & CAP_MANAGE) == 0u) return reply_request(call, NULL, 0u, SYSCALL_STATUS_DENIED);
-		if (call->request_size != sizeof(struct terminal_acquire_interrupt_signal_request) ||
-				call->response_capacity < sizeof(response))
-			return reply_request(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
-		if (!terminal_input_acquire_interrupt_signal(input, call->caller, &response.capability))
-			return reply_request(call, NULL, 0u, SYSCALL_STATUS_FAILED);
-		bool success = reply_request(call, &response, sizeof(response), SYSCALL_STATUS_OK);
-		if (!success) (void)cap_revoke(response.capability, 0u);
-		return success;
-	}
 	if (header.op == TERMINAL_OP_DISCARD_INPUT) {
-		struct terminal_discard_input_response response;
 		if ((call->rights & CAP_MANAGE) == 0u) return reply_request(call, NULL, 0u, SYSCALL_STATUS_DENIED);
-		if (call->request_size != sizeof(struct terminal_discard_input_request) ||
-				call->response_capacity < sizeof(response))
+		if (call->request_size != sizeof(struct terminal_discard_input_request) || call->response_capacity != 0u)
 			return reply_request(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
-		if (!terminal_input_discard(input, &response.interrupt_generation))
-			return reply_request(call, NULL, 0u, SYSCALL_STATUS_FAILED);
-		return reply_request(call, &response, sizeof(response), SYSCALL_STATUS_OK);
+		if (!terminal_input_discard(input)) return reply_request(call, NULL, 0u, SYSCALL_STATUS_FAILED);
+		return reply_request(call, NULL, 0u, SYSCALL_STATUS_OK);
+	}
+	if (header.op == TERMINAL_OP_COPY_SELECTION) {
+		if ((call->rights & CAP_MANAGE) == 0u) return reply_request(call, NULL, 0u, SYSCALL_STATUS_DENIED);
+		if (call->request_size != sizeof(struct terminal_copy_selection_request))
+			return reply_request(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
+		enum terminal_clipboard_copy_result result = terminal_clipboard_copy_selection(terminal);
+		syscall_status_t status = result == TERMINAL_CLIPBOARD_COPY_OK            ? SYSCALL_STATUS_OK
+		                          : result == TERMINAL_CLIPBOARD_COPY_UNAVAILABLE ? SYSCALL_STATUS_UNAVAILABLE
+		                                                                          : SYSCALL_STATUS_FAILED;
+		return reply_request(call, NULL, 0u, status);
+	}
+	if (header.op == TERMINAL_OP_SET_PREEDIT_ENABLED) {
+		struct terminal_set_preedit_enabled_request request;
+		if ((call->rights & CAP_MANAGE) == 0u) return reply_request(call, NULL, 0u, SYSCALL_STATUS_DENIED);
+		if (call->request_size != sizeof(request)) return reply_request(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
+		memcpy(&request, data, sizeof(request));
+		if (request.enabled > 1u) return reply_request(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
+		return reply_request(call,
+				NULL,
+				0u,
+				terminal_input_set_preedit_enabled(input, request.enabled != 0u) ? SYSCALL_STATUS_OK
+				                                                                 : SYSCALL_STATUS_FAILED);
 	}
 	if (header.op == STREAM_OP_READ) {
 		if ((call->rights & CAP_MANAGE) == 0u) return reply_request(call, NULL, 0u, SYSCALL_STATUS_DENIED);
@@ -198,14 +206,14 @@ static bool advertise_terminal(channel_id_t* out_endpoint, cap_id_t* out_activit
 	status = cap_publish(*out_endpoint,
 			TERMINAL_SERVICE_OBJECT_ID,
 			self.pid,
-			TERMINAL_CLIENT_RIGHTS | CAP_MANAGE | CAP_DELEGATE_PEER,
+			TERMINAL_TTY_RIGHTS | CAP_DELEGATE | CAP_DELEGATE_PEER,
 			CAP_ID_INVALID,
 			&service_cap);
 	if (status != SYSCALL_STATUS_OK) goto cleanup;
 	result = registry_advertise_with_rights(&selector,
 			TERMINAL_PROTOCOL_VERSION_MINOR,
 			service_cap,
-			TERMINAL_CLIENT_RIGHTS | CAP_MANAGE,
+			TERMINAL_TTY_RIGHTS | CAP_DELEGATE,
 			TERMINAL_CLIENT_RIGHTS);
 	advertised = result.status == REGISTRY_STATUS_OK && result.transport_status == SYSCALL_STATUS_OK;
 

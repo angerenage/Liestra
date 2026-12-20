@@ -566,6 +566,33 @@ bool shell_line_editor_cut(struct shell_line_editor* editor) {
 	return erase_range(editor, range);
 }
 
+bool shell_line_editor_paste(struct shell_line_editor* editor) {
+	if (editor == NULL) return false;
+
+	uint8_t* text = malloc(TTY_SESSION_CLIPBOARD_CAPACITY);
+	if (text == NULL) return false;
+
+	size_t size = 0u;
+	bool success = tty_session_get_clipboard(editor->shell->tty_cap, text, TTY_SESSION_CLIPBOARD_CAPACITY, &size) ==
+	               SYSCALL_STATUS_OK;
+	for (size_t i = 0u; success && i < size;) {
+		uint8_t byte = text[i];
+		size_t length = byte < 0x80u ? 1u : byte < 0xe0u ? 2u : byte < 0xf0u ? 3u : 4u;
+		if (length > size - i) {
+			success = false;
+			break;
+		}
+
+		if (byte >= 0x20u && byte != 0x7fu && length <= editor->capacity - editor->size)
+			success = shell_line_editor_insert(editor, (const char*)text + i, length);
+
+		i += length;
+	}
+
+	free(text);
+	return success;
+}
+
 bool shell_line_editor_move_left(struct shell_line_editor* editor) {
 	size_t next;
 

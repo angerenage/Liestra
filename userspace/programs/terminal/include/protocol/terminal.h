@@ -5,9 +5,8 @@
  *
  * The single system terminal uses the generic Stream protocol. Reads block
  * until keyboard input is available and return committed UTF-8 text or
- * conventional terminal control bytes and escape sequences. The managing TTY
- * receives the interrupt character through a separate coalesced signal so it
- * remains observable while ordinary input is backpressured. Writes render UTF-8,
+ * conventional terminal control bytes and escape sequences. The TTY processes
+ * configurable control characters in its own line discipline. Writes render UTF-8,
  * with LF line breaks, CR, BS, and four-column tabs. The renderer recognizes
  * ANSI SGR reset, normal and bright 16-color foreground and background selections,
  * default colors, bold-color selection, underline, reverse video,
@@ -53,20 +52,18 @@
 /* Rights retained by the TTY session for input routing and selection forwarding. */
 #define TERMINAL_TTY_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_READ | CAP_WRITE | CAP_MANAGE))
 
-/* Rights granted on the terminal interrupt notification signal. */
-#define TERMINAL_INTERRUPT_SIGNAL_RIGHTS ((cap_rights_t)CAP_WAIT)
-
 /* Terminal-specific operations following the generic Stream operations. */
 enum terminal_op {
 	TERMINAL_OP_GET_INFO = 2u,
 	TERMINAL_OP_GET_CURSOR,
-	TERMINAL_OP_ACQUIRE_INTERRUPT_SIGNAL,
-	TERMINAL_OP_DISCARD_INPUT,
+	TERMINAL_OP_DISCARD_INPUT = 5u,
 	TERMINAL_OP_GET_SELECTION,
 	TERMINAL_OP_SET_SELECTION,
 	TERMINAL_OP_CLEAR_SELECTION,
 	TERMINAL_OP_GET_CLIPBOARD,
 	TERMINAL_OP_SET_CLIPBOARD,
+	TERMINAL_OP_COPY_SELECTION,
+	TERMINAL_OP_SET_PREEDIT_ENABLED,
 };
 
 /* Common header for terminal-specific requests. */
@@ -149,22 +146,18 @@ struct terminal_set_clipboard_request {
 /* Largest clipboard value that can be replaced atomically. */
 #define TERMINAL_CLIPBOARD_CAPACITY (CAP_MAX_REQUEST_SIZE - sizeof(struct terminal_set_clipboard_request))
 
-/* Acquire notification of interrupt characters independently of buffered input. */
-struct terminal_acquire_interrupt_signal_request {
-	struct terminal_request_header header;
-};
-
-/* Capability for the coalesced interrupt notification signal. */
-struct terminal_acquire_interrupt_signal_response {
-	cap_id_t capability;
-};
-
 /* Discard buffered terminal input before changing its recipient. */
 struct terminal_discard_input_request {
 	struct terminal_request_header header;
 };
 
-/* Interrupt generation current at the input-discard boundary. */
-struct terminal_discard_input_response {
-	uint64_t interrupt_generation;
+/* Copy the active selection to the terminal clipboard. */
+struct terminal_copy_selection_request {
+	struct terminal_request_header header;
+};
+
+/* Enable or disable rendering of text-composition preedit. */
+struct terminal_set_preedit_enabled_request {
+	struct terminal_request_header header;
+	uint32_t enabled;
 };

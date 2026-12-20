@@ -21,9 +21,8 @@ void terminal_input_destroy(struct terminal_input* input);
 /* Validate and either complete or retain one blocking Stream read. */
 bool terminal_input_read(struct terminal_input* input, const struct cap_request* call, const uint8_t* request_data);
 
-/* Grant one caller access to out-of-band interrupt notifications. */
-bool terminal_input_acquire_interrupt_signal(
-		struct terminal_input* input, process_id_t caller, cap_id_t* out_signal_cap);
+/* Discard unread bytes and cancel pending reads. */
+bool terminal_input_discard(struct terminal_input* input);
 
-/* Discard unread bytes and return the current interrupt generation. */
-bool terminal_input_discard(struct terminal_input* input, uint64_t* out_interrupt_generation);
+/* Suppress or permit pre-edit rendering in step with the TTY's echo state. */
+bool terminal_input_set_preedit_enabled(struct terminal_input* input, bool enabled);

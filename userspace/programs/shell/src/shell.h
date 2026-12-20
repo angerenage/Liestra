@@ -9,6 +9,8 @@ struct shell_command;
 #include <base/cap.h>
 #include <base/process.h>
 
+#include <protocol/tty_session.h>
+
 enum {
 	SHELL_LINE_CAPACITY = 4096u,
 	SHELL_PATH_CAPACITY = 4096u,
@@ -24,6 +26,9 @@ struct shell_history_entry {
 struct shell {
 	cap_id_t tty_cap;
 	process_id_t tty_owner;
+	struct tty_attributes terminal_attributes;
+	struct tty_attributes editor_attributes;
+	bool terminal_attributes_saved;
 	cap_id_t vfs_cap;
 	cap_id_t current_directory_cap;
 	cap_rights_t current_directory_rights;
@@ -63,6 +68,9 @@ bool shell_initialize(struct shell* shell);
 
 /* Release resources retained by the shell. */
 void shell_destroy(struct shell* shell);
+
+/* Select the normal application mode or the shell's unbuffered editor mode. */
+bool shell_set_editor_mode(struct shell* shell, bool enabled);
 
 /* Resolve and enter an absolute or shell-relative directory. */
 enum shell_change_directory_result shell_change_directory(struct shell* shell, const char* path, size_t path_size);

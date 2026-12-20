@@ -53,11 +53,10 @@ struct terminal_input {
 	size_t pending_count;
 	bool locked;
 	bool stopping;
+	bool preedit_enabled;
 	cap_id_t text_thread_cap;
 	cap_id_t pointer_thread_cap;
-	cap_id_t interrupt_signal_cap;
 	cap_id_t space_signal_cap;
-	uint64_t interrupt_counter;
 };
 
 static const struct registry_protocol_query input_manager_query = {
@@ -80,6 +79,7 @@ static bool reply(const struct cap_request* call, const void* response, size_t r
 }
 
 static void consume_bytes(struct terminal_input* input, size_t count) {
+	for (size_t i = 0u; i < count; i++) input->bytes[(input->byte_head + i) % TERMINAL_INPUT_BUFFER_CAPACITY] = 0u;
 	input->byte_head = (input->byte_head + count) % TERMINAL_INPUT_BUFFER_CAPACITY;
 	input->byte_count -= count;
 }
@@ -138,20 +138,6 @@ static bool publish_bytes(struct terminal_input* input, const uint8_t* bytes, si
 	return true;
 }
 
-static bool publish_interrupt(struct terminal_input* input) {
-	struct signal_send_response response;
-	uint64_t counter;
-
-	if (!terminal_scroll_to_bottom(input->terminal)) return false;
-	input_lock(input);
-	input->interrupt_counter++;
-	if (input->interrupt_counter == 0u) input->interrupt_counter = 1u;
-	counter = input->interrupt_counter;
-	input_unlock(input);
-	return signal_send(input->interrupt_signal_cap, counter, 0u, 0u, 0u, SIGNAL_SEND_FLAG_COALESCE, &response) ==
-	       SYSCALL_STATUS_OK;
-}
-
 bool terminal_input_read(struct terminal_input* input, const struct cap_request* call, const uint8_t* request_data) {
 	struct stream_read_request request;
 	uint8_t response[CAP_MAX_RESPONSE_SIZE];
@@ -185,19 +171,11 @@ bool terminal_input_read(struct terminal_input* input, const struct cap_request*
 	return true;
 }
 
-bool terminal_input_acquire_interrupt_signal(
-		struct terminal_input* input, process_id_t caller, cap_id_t* out_signal_cap) {
-	if (input == NULL || caller == PROCESS_PID_INVALID || out_signal_cap == NULL) return false;
-	*out_signal_cap = CAP_ID_INVALID;
-	return cap_delegate(input->interrupt_signal_cap, caller, TERMINAL_INTERRUPT_SIGNAL_RIGHTS, out_signal_cap) ==
-	       SYSCALL_STATUS_OK;
-}
-
-bool terminal_input_discard(struct terminal_input* input, uint64_t* out_interrupt_generation) {
-	uint64_t interrupt_generation;
-
-	if (input == NULL || out_interrupt_generation == NULL) return false;
+bool terminal_input_discard(struct terminal_input* input) {
+	if (input == NULL) return false;
 	input_lock(input);
+	memset(input->bytes, 0, sizeof(input->bytes));
+
 	input->byte_head = 0u;
 	input->byte_count = 0u;
 	while (input->pending_count != 0u) {
@@ -206,10 +184,18 @@ bool terminal_input_discard(struct terminal_input* input, uint64_t* out_interrup
 		input->pending_head = (input->pending_head + 1u) % TERMINAL_INPUT_PENDING_CAPACITY;
 		input->pending_count--;
 	}
-	interrupt_generation = input->interrupt_counter;
+
 	input_unlock(input);
-	*out_interrupt_generation = interrupt_generation;
 	return notify_space(input);
+}
+
+bool terminal_input_set_preedit_enabled(struct terminal_input* input, bool enabled) {
+	if (input == NULL) return false;
+	input_lock(input);
+	input->preedit_enabled = enabled;
+	bool success = enabled || terminal_set_preedit(input->terminal, NULL, 0u, 0u);
+	input_unlock(input);
+	return success;
 }
 
 static bool text_handle_valid(const struct registry_service_handle* handle) {
@@ -284,19 +270,31 @@ static bool process_text_events(struct terminal_input* input, const struct text_
 			}
 			break;
 		case TEXT_INPUT_EVENT_PREEDIT:
+			input_lock(input);
+			if (!input->preedit_enabled) {
+				input_unlock(input);
+				break;
+			}
 			if (size == 0u) {
 				if (*active_source == action->source_id && *active_composition == action->composition_id) {
-					if (!terminal_set_preedit(input->terminal, NULL, 0u, 0u)) return false;
+					if (!terminal_set_preedit(input->terminal, NULL, 0u, 0u)) {
+						input_unlock(input);
+						return false;
+					}
 					*active_source = 0u;
 					*active_composition = 0u;
 				}
 			}
 			else {
-				if (!terminal_scroll_to_bottom(input->terminal)) return false;
-				if (!terminal_set_preedit(input->terminal, text, size, action->selection_end)) return false;
+				if (!terminal_scroll_to_bottom(input->terminal) ||
+						!terminal_set_preedit(input->terminal, text, size, action->selection_end)) {
+					input_unlock(input);
+					return false;
+				}
 				*active_source = action->source_id;
 				*active_composition = action->composition_id;
 			}
+			input_unlock(input);
 			break;
 		case TEXT_INPUT_EVENT_COMMIT:
 			if (*active_source == action->source_id && *active_composition == action->composition_id) {
@@ -768,22 +766,6 @@ static bool publish_text_shortcut(
 	return publish_bytes(input, sequence, (size_t)length);
 }
 
-static bool paste_clipboard(struct terminal_input* input) {
-	uint8_t* clipboard;
-	size_t clipboard_size;
-	size_t text_size = 0u;
-
-	if (!terminal_clipboard_snapshot(input->terminal, &clipboard, &clipboard_size)) return false;
-	for (size_t i = 0u; i < clipboard_size; i++) {
-		uint8_t byte = clipboard[i];
-		if (byte < 0x20u || byte == 0x7fu) continue;
-		clipboard[text_size++] = byte;
-	}
-	bool success = publish_bytes(input, clipboard, text_size);
-	free(clipboard);
-	return success;
-}
-
 static bool process_logical_key(struct terminal_input* input, const struct text_input_event* event, const uint8_t* text,
 		size_t text_size, bool text_generated, bool* handled) {
 	const uint32_t shift = TEXT_INPUT_KEY_MODIFIER_LEFT_SHIFT | TEXT_INPUT_KEY_MODIFIER_RIGHT_SHIFT;
@@ -797,15 +779,6 @@ static bool process_logical_key(struct terminal_input* input, const struct text_
 			(event->key_modifiers & command) == 0u) {
 		uint8_t byte;
 		if (control_byte(text, text_size, &byte)) {
-			if (byte == 0x03u) {
-				*handled = true;
-				enum terminal_clipboard_copy_result result = terminal_clipboard_copy_selection(input->terminal);
-				return result == TERMINAL_CLIPBOARD_COPY_OK || publish_interrupt(input);
-			}
-			if (byte == 0x16u) {
-				*handled = true;
-				return paste_clipboard(input);
-			}
 			if ((event->key_modifiers & shift) == 0u) {
 				*handled = true;
 				return publish_bytes(input, &byte, 1u);
@@ -829,16 +802,11 @@ struct terminal_input* terminal_input_create(struct terminal* terminal) {
 	struct terminal_input* input = calloc(1u, sizeof(*input));
 	if (input == NULL) return NULL;
 	input->terminal = terminal;
+	input->preedit_enabled = true;
 	input->text_thread_cap = CAP_ID_INVALID;
 	input->pointer_thread_cap = CAP_ID_INVALID;
-	input->interrupt_signal_cap = CAP_ID_INVALID;
 	input->space_signal_cap = CAP_ID_INVALID;
-	if (signal_create(&input->interrupt_signal_cap) != SYSCALL_STATUS_OK) {
-		free(input);
-		return NULL;
-	}
 	if (signal_create(&input->space_signal_cap) != SYSCALL_STATUS_OK) {
-		(void)signal_destroy(input->interrupt_signal_cap);
 		free(input);
 		return NULL;
 	}
@@ -905,6 +873,5 @@ void terminal_input_destroy(struct terminal_input* input) {
 	}
 	input_unlock(input);
 	if (input->space_signal_cap != CAP_ID_INVALID) (void)signal_destroy(input->space_signal_cap);
-	if (input->interrupt_signal_cap != CAP_ID_INVALID) (void)signal_destroy(input->interrupt_signal_cap);
 	free(input);
 }

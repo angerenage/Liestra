@@ -41,6 +41,9 @@ bool shell_line_editor_delete(struct shell_line_editor* editor);
 /* Copy and delete an active selection wholly contained by the command. */
 bool shell_line_editor_cut(struct shell_line_editor* editor);
 
+/* Insert the printable contents of the TTY clipboard. */
+bool shell_line_editor_paste(struct shell_line_editor* editor);
+
 /* Move the cursor by one UTF-8 code point when possible. */
 bool shell_line_editor_move_left(struct shell_line_editor* editor);
 bool shell_line_editor_move_right(struct shell_line_editor* editor);

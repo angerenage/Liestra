@@ -42,6 +42,14 @@ bool shell_initialize(struct shell* shell) {
 	shell->tty_owner = terminal_info.session_pid;
 	shell->terminal_columns = (size_t)terminal_info.columns;
 	shell->terminal_rows = (size_t)terminal_info.rows;
+	if (tty_session_get_attributes(shell->tty_cap, &shell->terminal_attributes) != SYSCALL_STATUS_OK) goto fail;
+	shell->terminal_attributes_saved = true;
+	shell->editor_attributes = shell->terminal_attributes;
+	shell->editor_attributes.local_flags &=
+			~(TTY_LOCAL_CANONICAL | TTY_LOCAL_ECHO | TTY_LOCAL_ECHO_NEWLINE | TTY_LOCAL_SIGNALS);
+	shell->editor_attributes.minimum = 1u;
+	shell->editor_attributes.timeout_deciseconds = 0u;
+	if (!shell_set_editor_mode(shell, true)) goto fail;
 
 	acquired = registry_acquire(&query, VFS_SERVICE_NAME, &service);
 	if (acquired.transport_status != SYSCALL_STATUS_OK || acquired.status != REGISTRY_STATUS_OK ||
@@ -72,10 +80,17 @@ void shell_destroy(struct shell* shell) {
 	shell->vfs_cap = CAP_ID_INVALID;
 	if (shell->tty_cap != CAP_ID_INVALID) {
 		(void)tty_session_restore_foreground(shell->tty_cap);
+		if (shell->terminal_attributes_saved) (void)shell_set_editor_mode(shell, false);
 		(void)cap_drop(shell->tty_cap);
 	}
 	shell->tty_cap = CAP_ID_INVALID;
 	shell->tty_owner = PROCESS_PID_INVALID;
+}
+
+bool shell_set_editor_mode(struct shell* shell, bool enabled) {
+	if (shell == NULL || !shell->terminal_attributes_saved) return false;
+	const struct tty_attributes* attributes = enabled ? &shell->editor_attributes : &shell->terminal_attributes;
+	return tty_session_set_attributes(shell->tty_cap, TTY_ATTRIBUTES_NOW, attributes) == SYSCALL_STATUS_OK;
 }
 
 size_t shell_prompt_width(const struct shell* shell) {
