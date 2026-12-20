@@ -9,10 +9,13 @@ users:
 groups:
   - gid: 0
     name: root
-    contains: [1]
+    contains: [1, 2]
 
   - gid: 1
     name: mount
+
+  - gid: 2
+    name: input
 
 retired_uids: []
 retired_gids: []

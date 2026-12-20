@@ -21,6 +21,9 @@
 #define HID_KEYBOARD_PROTOCOL 1u
 #define HID_MOUSE_PROTOCOL 2u
 
+/* First context group in the HID driver catalog entry. */
+#define HID_INPUT_CONTEXT DEVICE_DRIVER_CAPABILITY_COUNT
+
 static const enum input_key_code usage_keys[0x68] = {
 	[0x04] = INPUT_KEY_A,
 	[0x05] = INPUT_KEY_B,
@@ -208,7 +211,7 @@ static bool mouse_report(struct hid_input_server* server, uint8_t* old_buttons, 
 	return true;
 }
 
-static enum device_driver_result run(cap_id_t device_cap) {
+static enum device_driver_result run(cap_id_t device_cap, cap_id_t input_context) {
 	cap_id_t transport = CAP_ID_INVALID;
 	if (device_resource_acquire(device_cap,
 				USB_TRANSPORT_RESOURCE,
@@ -281,7 +284,8 @@ static enum device_driver_result run(cap_id_t device_cap) {
 	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
 	if (n <= 0 || (size_t)n >= sizeof(service)) goto done;
 	struct hid_input_server* server = NULL;
-	if (hid_input_server_create(service,
+	if (hid_input_server_create(input_context,
+				service,
 				info.programming_interface == HID_KEYBOARD_PROTOCOL ? INPUT_DEVICE_CLASS_KEYBOARD
 				                                                    : INPUT_DEVICE_CLASS_POINTER,
 				descriptors,
@@ -322,10 +326,11 @@ done:
 int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	(void)argc;
 	(void)argv;
-	if (capc < DEVICE_DRIVER_CAPABILITY_COUNT || capv == NULL ||
-			capv[DEVICE_DRIVER_CAPABILITY_DEVICE] == CAP_ID_INVALID)
+	if (capc <= HID_INPUT_CONTEXT || capv == NULL || capv[DEVICE_DRIVER_CAPABILITY_DEVICE] == CAP_ID_INVALID ||
+			capv[HID_INPUT_CONTEXT] == CAP_ID_INVALID)
 		return 1;
-	enum device_driver_result result = run(capv[DEVICE_DRIVER_CAPABILITY_DEVICE]);
+	enum device_driver_result result = run(capv[DEVICE_DRIVER_CAPABILITY_DEVICE], capv[HID_INPUT_CONTEXT]);
 	(void)cap_drop(capv[DEVICE_DRIVER_CAPABILITY_DEVICE]);
+	(void)cap_drop(capv[HID_INPUT_CONTEXT]);
 	return result == DEVICE_DRIVER_UNSUPPORTED ? DEVICE_DRIVER_EXIT_UNSUPPORTED : 1;
 }

@@ -4,7 +4,7 @@
 
 ## Framebuffer and font lifetime
 
-Init launches the terminal with a framebuffer capability and a ready Signal, passing its PID as an argument. `main()` queries the framebuffer format, maps it, validates the returned offset and size, then constructs `struct terminal`. The framebuffer capability is dropped after mapping. The Mapping capability remains owned by the process and is unmapped during normal cleanup.
+Init launches the terminal in the input context with a framebuffer capability and a ready Signal, passing its PID as an argument. `main()` queries the framebuffer format, maps it, validates the returned offset and size, then constructs `struct terminal`. The framebuffer capability is dropped after mapping. The Mapping capability remains owned by the process and is unmapped during normal cleanup.
 
 `terminal_create()` accepts only the RGB memory model and validates channel masks, pitch, dimensions, and byte sizes. It loads `/boot/CommitMono.otf` through the userspace file API, initializes FreeType at 18 pixels, and derives a fixed cell size from the `M` advance and face metrics. A framebuffer too small for one cell is rejected.
 

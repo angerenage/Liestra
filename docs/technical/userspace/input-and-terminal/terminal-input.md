@@ -6,7 +6,7 @@
 
 `terminal_input_create()` allocates a 64 KiB byte ring and creates a capacity Signal. `terminal_input_start()` starts joinable text and pointer threads. The server retains their thread capabilities and cancels and joins them during normal cleanup.
 
-Each worker acquires its service through the registry, verifies selector, owner, and exact rights, reads metadata, acquires the event Signal, and starts its cursor at the current newest sequence. Events retained before connection or reconnection are skipped.
+Each worker discovers and acquires its service in the terminal's input context. It verifies the selector, owner, and rights, reads metadata, acquires the event Signal, and starts its cursor at the current newest sequence. Events retained before connection or reconnection are skipped.
 
 Unavailable services and lost grants cause a 100 ms retry. A worker that cannot continue outside normal shutdown terminates the terminal process so init can restart the complete service.
 

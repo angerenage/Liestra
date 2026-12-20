@@ -471,7 +471,7 @@ static bool serve_device(struct ps2_device* device, bool* out_reinitialize) {
 	                                           : serve_mouse(device, out_reinitialize);
 }
 
-enum device_driver_result ps2_driver_run(cap_id_t device_cap) {
+enum device_driver_result ps2_driver_run(cap_id_t device_cap, cap_id_t input_context) {
 	struct ps2_device device = {
 		.transport_cap = CAP_ID_INVALID,
 		.receive_signal_cap = CAP_ID_INVALID,
@@ -508,7 +508,8 @@ enum device_driver_result ps2_driver_run(cap_id_t device_cap) {
 			printf("ps2: device identification or configuration failed\n");
 			goto done;
 		}
-		if ((!input_initialized && !ps2_events_initialize(device.kind, device.mouse_id, device.activity_cap)) ||
+		if ((!input_initialized &&
+					!ps2_events_initialize(input_context, device.kind, device.mouse_id, device.activity_cap)) ||
 				(input_initialized && !ps2_events_match(device.kind, device.mouse_id))) {
 			printf("ps2: could not publish a stable input service\n");
 			goto done;

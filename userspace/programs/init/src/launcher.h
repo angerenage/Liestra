@@ -27,6 +27,11 @@ bool bootstrap_launch(const struct init_state* init, const char* module_name, co
 		const char* const argv[], size_t capability_count, const struct program_capability_argument capabilities[],
 		cap_id_t* out_process_cap);
 
+/* Launch a boot module with an explicitly selected runtime context. */
+bool bootstrap_launch_in_context(const struct init_state* init, cap_id_t context, const char* module_name,
+		const char* description, size_t argc, const char* const argv[], size_t capability_count,
+		const struct program_capability_argument capabilities[], cap_id_t* out_process_cap);
+
 /* Launch the framebuffer terminal and receive its private capability. */
 bool bootstrap_launch_terminal(struct init_state* init, cap_id_t framebuffer, cap_id_t* out_process_cap);
 
@@ -44,6 +49,11 @@ bool bootstrap_launch_interactive(const struct init_state* init, const char* mod
 bool installed_launch(const struct init_state* init, const char* file_name, const char* description, size_t argc,
 		const char* const argv[], size_t capability_count, const struct program_capability_argument capabilities[],
 		cap_id_t* out_process_cap);
+
+/* Launch an installed program with an explicitly selected runtime context. */
+bool installed_launch_in_context(const struct init_state* init, cap_id_t context, const char* file_name,
+		const char* description, size_t argc, const char* const argv[], size_t capability_count,
+		const struct program_capability_argument capabilities[], cap_id_t* out_process_cap);
 
 /* Launch an installed TTY session with the terminal connected to standard input. */
 bool installed_launch_terminal_session(const struct init_state* init, const char* file_name, const char* description,

@@ -2,7 +2,7 @@
 
 The services combine serialized main loops, detached capability servers, blocking waiter threads, and short spin locks. Kernel capability and Signal teardown provides the final cleanup when a service process exits.
 
-Input manager and keyboard controller startup accepts no positional arguments or startup capabilities. Text input accepts at most one absolute layout path, while terminal accepts one framebuffer capability and no positional arguments.
+Init starts the terminal, input manager, keyboard controller, and text input in the input context. The input manager and keyboard controller accept no positional arguments or startup capabilities. Text input accepts at most one absolute layout path. The terminal receives a framebuffer capability and no positional arguments.
 
 ## Locking and state ownership
 
@@ -59,7 +59,7 @@ Event rings evict complete frames and report gaps. The TTY retains at most 4096 
 
 ## Test coverage
 
-The `tty_client`, `tty_discipline`, and `tty_server` hosted tests cover client request and response validation, canonical editing and EOF, configurable controls, noncanonical timing, exclusive access, process and lease loss, and failed replies. `terminal_stream_access` checks rights at the terminal boundary. `terminal_bootstrap` and `init_terminal` cover the private ready handshake, failed publication, and revocation during cleanup. `init_output_stream` covers output routing and in-flight destination replacement.
+The `tty_client`, `tty_discipline`, and `tty_server` hosted tests cover request validation, canonical editing and EOF, configurable controls, noncanonical timing, exclusive access, process and lease loss, and failed replies. `terminal_stream_access` checks rights at the terminal boundary. `terminal_bootstrap` and `init_terminal` cover the private ready handshake, failed publication, and revocation during cleanup. `init_identity`, `identity_manager`, and `device_manager_group_contexts` cover input group binding, boot policy, and group elevation. `init_output_stream` covers output routing and in-flight destination replacement.
 
 Capability, Signal, channel, process, registry, and userspace-loader tests cover underlying mechanisms. The complete input and terminal service chain also needs end-to-end coverage for history gaps, malformed providers, reconnects, foreground races, renderer rollback, and worker failure.
 

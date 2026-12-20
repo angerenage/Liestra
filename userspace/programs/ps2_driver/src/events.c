@@ -165,7 +165,7 @@ static bool publish(const struct ps2_input_value* values, size_t count) {
 	return false;
 }
 
-static bool create_keyboard_provider(const char* service, cap_id_t driver_activity_cap) {
+static bool create_keyboard_provider(cap_id_t context, const char* service, cap_id_t driver_activity_cap) {
 	struct input_control_descriptor descriptors[INPUT_KEY_KEYPAD_DECIMAL];
 	const struct input_output_descriptor outputs[] = {
 		{
@@ -199,7 +199,8 @@ static bool create_keyboard_provider(const char* service, cap_id_t driver_activi
 			.logical_maximum = 1,
 		};
 	}
-	return ps2_input_server_create(service,
+	return ps2_input_server_create(context,
+				   service,
 				   INPUT_DEVICE_CLASS_KEYBOARD,
 				   descriptors,
 				   sizeof(descriptors) / sizeof(descriptors[0]),
@@ -229,7 +230,8 @@ static void set_button_descriptor(
 	};
 }
 
-static bool create_mouse_provider(const char* service, uint8_t mouse_id, cap_id_t driver_activity_cap) {
+static bool create_mouse_provider(
+		cap_id_t context, const char* service, uint8_t mouse_id, cap_id_t driver_activity_cap) {
 	struct input_control_descriptor descriptors[8];
 	size_t count = 0u;
 	set_relative_descriptor(&descriptors[count++], PS2_MOUSE_CONTROL_X, INPUT_AXIS_X);
@@ -243,12 +245,19 @@ static bool create_mouse_provider(const char* service, uint8_t mouse_id, cap_id_
 		set_button_descriptor(&descriptors[count++], PS2_MOUSE_CONTROL_BACK, INPUT_BUTTON_BACK);
 		set_button_descriptor(&descriptors[count++], PS2_MOUSE_CONTROL_FORWARD, INPUT_BUTTON_FORWARD);
 	}
-	return ps2_input_server_create(
-				   service, INPUT_DEVICE_CLASS_POINTER, descriptors, count, NULL, 0u, driver_activity_cap, &server) ==
-	       SYSCALL_STATUS_OK;
+	return ps2_input_server_create(context,
+				   service,
+				   INPUT_DEVICE_CLASS_POINTER,
+				   descriptors,
+				   count,
+				   NULL,
+				   0u,
+				   driver_activity_cap,
+				   &server) == SYSCALL_STATUS_OK;
 }
 
-bool ps2_events_initialize(enum ps2_device_kind kind, uint8_t mouse_id, cap_id_t driver_activity_cap) {
+bool ps2_events_initialize(
+		cap_id_t context, enum ps2_device_kind kind, uint8_t mouse_id, cap_id_t driver_activity_cap) {
 	struct self_info self;
 	char service[32];
 	if (server != NULL || (kind != PS2_DEVICE_KEYBOARD && kind != PS2_DEVICE_MOUSE) ||
@@ -260,8 +269,8 @@ bool ps2_events_initialize(enum ps2_device_kind kind, uint8_t mouse_id, cap_id_t
 	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
 	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
 	if (service_size <= 0 || (size_t)service_size >= sizeof(service)) return false;
-	bool created = kind == PS2_DEVICE_KEYBOARD ? create_keyboard_provider(service, driver_activity_cap)
-	                                           : create_mouse_provider(service, mouse_id, driver_activity_cap);
+	bool created = kind == PS2_DEVICE_KEYBOARD ? create_keyboard_provider(context, service, driver_activity_cap)
+	                                           : create_mouse_provider(context, service, mouse_id, driver_activity_cap);
 	if (!created) return false;
 	advertised_kind = kind;
 	advertised_mouse_id = mouse_id;

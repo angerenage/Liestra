@@ -34,14 +34,14 @@ A failed process wait is not an exit. Init retains the process capability and ru
 
 ## Startup dependencies
 
-The main loop starts the context manager after the registry and waits for init's Host context before proceeding:
+The main loop starts the context manager after the registry, then creates the initial and input contexts before proceeding:
 
 1. Start VFS from a boot module, retain its mount context, and verify that opening `/` returns a directory.
 2. Start bootfs with the kernel module provider and the VFS context. Discover its context-scoped service and mount it at `/`.
 3. Start the framebuffer terminal when available, validate its ready Signal and capability, and switch init output to it.
 4. Load `/boot/system.yaml` from bootfs.
 5. Start the userspace loader from a boot module and wait indirectly for its registry advertisement.
-6. Start the identity manager from a boot module, reload `/boot/boot_identities.yaml`, and bind the initial context to the root group.
+6. Start the identity manager from a boot module, reload `/boot/boot_identities.yaml`, and bind the initial and input contexts to their respective groups.
 7. Start the device manager from `/boot/device_manager.elf` once the identity manager, loader and VFS are available.
 8. Wait for configured filesystem services, pivot the root when configured, and mount remaining filesystems.
 9. Reload the complete identity catalogue and start the Session Manager after the persistent root is available.
@@ -74,7 +74,7 @@ A process that remains running for at least 30 seconds is considered stable. Its
 An exit clears subsystem-specific readiness:
 
 - registry loss clears all registry-dependent readiness, returns init output to serial, and terminates the remaining running entries before registry restart
-- context manager loss clears init's context and restarts the services that inherited it, including the time service
+- context manager loss clears the initial and input contexts and restarts their dependent services
 - VFS loss resets root and configured mount progress plus driver-catalog activation
 - bootfs loss clears its mounted state
 - terminal loss returns init output to serial, revokes its capability branch, and clears terminal readiness

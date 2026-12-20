@@ -85,6 +85,7 @@ static void terminate_process_dependents(
 
 static void reset_context_manager(struct init_state* init) {
 	(void)context_set_capability(CAP_ID_INVALID);
+	if (init->input_context_cap != CAP_ID_INVALID) (void)cap_drop(init->input_context_cap);
 	if (init->context_manager_cap != CAP_ID_INVALID) (void)cap_drop(init->context_manager_cap);
 	if (init->host_environment_cap != CAP_ID_INVALID) (void)cap_drop(init->host_environment_cap);
 	if (init->host_shadow_cap != CAP_ID_INVALID) (void)cap_drop(init->host_shadow_cap);
@@ -94,6 +95,7 @@ static void reset_context_manager(struct init_state* init) {
 	init->host_environment_cap = CAP_ID_INVALID;
 	init->host_shadow_cap = CAP_ID_INVALID;
 	init->initial_shadow_cap = CAP_ID_INVALID;
+	init->input_context_cap = CAP_ID_INVALID;
 }
 
 static void reset_identity_manager(struct init_state* init) {
@@ -788,7 +790,7 @@ static enum configured_mount_health check_configured_mounts(const struct init_co
 	return changed ? CONFIGURED_MOUNT_HEALTH_CHANGED : CONFIGURED_MOUNT_HEALTH_READY;
 }
 
-static bool service_available(const struct registry_service_selector* selector) {
+static bool service_available_in_context(cap_id_t context, const struct registry_service_selector* selector) {
 	struct registry_protocol_query query = {
 		.major = selector->major,
 	};
@@ -797,12 +799,16 @@ static bool service_available(const struct registry_service_selector* selector) 
 
 	(void)strlcpy(query.namespace_path, selector->namespace_path, sizeof(query.namespace_path));
 	(void)strlcpy(query.protocol, selector->protocol, sizeof(query.protocol));
-	result = registry_acquire(&query, selector->service, &service);
+	result = registry_acquire_in_context(context, &query, selector->service, &service);
 	if (result.status != REGISTRY_STATUS_OK) return false;
 	return cap_drop(service.capability) == SYSCALL_STATUS_OK;
 }
 
-static bool watch_service(cap_id_t activity, const struct registry_service_selector* selector) {
+static bool service_available(const struct registry_service_selector* selector) {
+	return service_available_in_context(context_get_capability(), selector);
+}
+
+static bool watch_service(cap_id_t context, cap_id_t activity, const struct registry_service_selector* selector) {
 	struct registry_protocol_query query = {
 		.major = selector->major,
 	};
@@ -812,7 +818,7 @@ static bool watch_service(cap_id_t activity, const struct registry_service_selec
 
 	(void)strlcpy(query.namespace_path, selector->namespace_path, sizeof(query.namespace_path));
 	(void)strlcpy(query.protocol, selector->protocol, sizeof(query.protocol));
-	result = registry_watch(&query, activity, &subscription_id, &counter);
+	result = registry_watch_in_context(context, &query, activity, &subscription_id, &counter);
 	return result.status == REGISTRY_STATUS_OK && result.transport_status == SYSCALL_STATUS_OK;
 }
 
@@ -874,7 +880,6 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 	const struct registry_service_selector* watched_services[] = {
 		&vfs_selector,
 		&tty_session_selector,
-		&text_input_selector,
 		&loader_selector,
 		&device_manager_selector,
 	};
@@ -986,7 +991,8 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 		if (!registry_watches_ready) {
 			bool watched = true;
 			for (size_t i = 0u; i < sizeof(watched_services) / sizeof(watched_services[0]); i++)
-				if (!watch_service(registry_activity, watched_services[i])) watched = false;
+				if (!watch_service(context_get_capability(), registry_activity, watched_services[i])) watched = false;
+			if (!watch_service(init->input_context_cap, registry_activity, &text_input_selector)) watched = false;
 			if (!watched) {
 				registry_restart_pending = true;
 				(void)process_kill(processes[SUPERVISED_REGISTRY].process_cap, PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);
@@ -1171,8 +1177,15 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				processes[SUPERVISED_INPUT_MANAGER].state == SUPERVISED_PROCESS_STOPPED) {
 			cap_id_t process_cap = CAP_ID_INVALID;
 			process_begin_launch(&processes[SUPERVISED_INPUT_MANAGER]);
-			bool launched =
-					installed_launch(init, "input_manager.elf", "input manager", 0u, NULL, 0u, NULL, &process_cap);
+			bool launched = installed_launch_in_context(init,
+					init->input_context_cap,
+					"input_manager.elf",
+					"input manager",
+					0u,
+					NULL,
+					0u,
+					NULL,
+					&process_cap);
 			if (!process_finish_launch(&processes[SUPERVISED_INPUT_MANAGER],
 						SUPERVISED_INPUT_MANAGER,
 						self.self_cap,
@@ -1187,8 +1200,15 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				processes[SUPERVISED_KEYBOARD_CONTROLLER].state == SUPERVISED_PROCESS_STOPPED) {
 			cap_id_t process_cap = CAP_ID_INVALID;
 			process_begin_launch(&processes[SUPERVISED_KEYBOARD_CONTROLLER]);
-			bool launched = installed_launch(
-					init, "keyboard_controller.elf", "keyboard controller", 0u, NULL, 0u, NULL, &process_cap);
+			bool launched = installed_launch_in_context(init,
+					init->input_context_cap,
+					"keyboard_controller.elf",
+					"keyboard controller",
+					0u,
+					NULL,
+					0u,
+					NULL,
+					&process_cap);
 			if (!process_finish_launch(&processes[SUPERVISED_KEYBOARD_CONTROLLER],
 						SUPERVISED_KEYBOARD_CONTROLLER,
 						self.self_cap,
@@ -1204,8 +1224,15 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			const char* arguments[] = {text_input_layout};
 			cap_id_t process_cap = CAP_ID_INVALID;
 			process_begin_launch(&processes[SUPERVISED_TEXT_INPUT]);
-			bool launched =
-					installed_launch(init, "text_input.elf", "text input", 1u, arguments, 0u, NULL, &process_cap);
+			bool launched = installed_launch_in_context(init,
+					init->input_context_cap,
+					"text_input.elf",
+					"text input",
+					1u,
+					arguments,
+					0u,
+					NULL,
+					&process_cap);
 			if (!process_finish_launch(&processes[SUPERVISED_TEXT_INPUT],
 						SUPERVISED_TEXT_INPUT,
 						self.self_cap,
@@ -1330,7 +1357,8 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				continue;
 			}
 			if (processes[SUPERVISED_SHELL].state == SUPERVISED_PROCESS_STOPPED &&
-					service_available(&text_input_selector) && service_available(&tty_session_selector)) {
+					service_available_in_context(init->input_context_cap, &text_input_selector) &&
+					service_available(&tty_session_selector)) {
 				cap_id_t process_cap = CAP_ID_INVALID;
 				process_begin_launch(&processes[SUPERVISED_SHELL]);
 				bool launched =

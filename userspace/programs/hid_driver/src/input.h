@@ -17,7 +17,7 @@ struct hid_input_value {
 struct hid_input_server;
 
 /* Create and advertise the HID process's input service. */
-syscall_status_t hid_input_server_create(const char* service, enum input_device_class device_class,
+syscall_status_t hid_input_server_create(cap_id_t context, const char* service, enum input_device_class device_class,
 		const struct input_control_descriptor* descriptors, size_t descriptor_count,
 		const struct input_output_descriptor* output_descriptors, size_t output_descriptor_count,
 		cap_id_t driver_activity_cap, struct hid_input_server** out_server);

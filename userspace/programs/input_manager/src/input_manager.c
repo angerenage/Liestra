@@ -10,6 +10,7 @@
 #include <system/signal.h>
 #include <system/thread.h>
 #include <system/time.h>
+#include <runtime/context.h>
 #include <runtime/input.h>
 #include <runtime/log.h>
 #include <runtime/registry_publication.h>
@@ -828,7 +829,8 @@ bool input_manager_initialize(struct input_manager* manager) {
 				&manager->service_cap);
 	if (status == SYSCALL_STATUS_OK && !input_manager_server_start(manager)) status = SYSCALL_STATUS_FAILED;
 	if (status == SYSCALL_STATUS_OK) {
-		struct registry_call_result result = registry_advertise(&manager_selector,
+		struct registry_call_result result = registry_advertise_in_context(context_get_capability(),
+				&manager_selector,
 				INPUT_MANAGER_PROTOCOL_VERSION_MINOR,
 				manager->service_cap,
 				INPUT_MANAGER_CLIENT_RIGHTS);

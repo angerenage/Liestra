@@ -41,6 +41,7 @@ if get_option('tests')
 		'sources': files('test/identity.c', 'src/policy.c', 'src/configuration.c', 'src/server.c'),
 		'include_directories': [include_directories('../../include', 'src')],
 		'dependencies': [context_manager_protocol_dep, session_manager_protocol_dep],
+		'c_args': ['-DBOOT_IDENTITIES_PATH="@0@"'.format(meson.project_source_root() / 'userspace/config/boot_identities.yaml')],
 		'link_target': 'libyaml',
 		'suites': ['unit', 'userspace'],
 	}]

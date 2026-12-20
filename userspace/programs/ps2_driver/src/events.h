@@ -18,7 +18,7 @@ enum ps2_keyboard_output_id {
 };
 
 /* Create and advertise the normalized input service after identification. */
-bool ps2_events_initialize(enum ps2_device_kind kind, uint8_t mouse_id, cap_id_t driver_activity_cap);
+bool ps2_events_initialize(cap_id_t context, enum ps2_device_kind kind, uint8_t mouse_id, cap_id_t driver_activity_cap);
 
 /* Report whether a reidentified device still matches the advertised service. */
 bool ps2_events_match(enum ps2_device_kind kind, uint8_t mouse_id);

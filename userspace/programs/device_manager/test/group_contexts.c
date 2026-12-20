@@ -47,7 +47,7 @@ syscall_status_t identity_find_group(cap_id_t manager, const char* name, struct 
 	(void)manager;
 	if (strcmp(name, "missing") == 0) return SYSCALL_STATUS_UNAVAILABLE;
 	if (strcmp(name, "denied") == 0) out->gid = 2u;
-	else if (strcmp(name, "available") == 0) out->gid = 3u;
+	else if (strcmp(name, "available") == 0 || strcmp(name, "input") == 0) out->gid = 3u;
 	else out->gid = 1u;
 	return SYSCALL_STATUS_OK;
 }
@@ -87,6 +87,16 @@ Test(device_manager_group_contexts, absent_identity_manager_leaves_all_slots_inv
 	cr_assert_eq(caps[1], CAP_ID_INVALID);
 	dm_release_group_contexts(caps, 2u);
 	cr_assert_eq(dropped, 0u);
+}
+
+Test(device_manager_group_contexts, input_driver_receives_elevated_group_context) {
+	char groups[][IDENTITY_NAME_MAX + 1u] = {"input"};
+	struct dm_driver driver = {.context_groups = groups, .context_group_count = 1u};
+	cap_id_t caps[] = {CAP_ID_INVALID};
+	dm_acquire_group_contexts(&driver, caps);
+	cr_assert_eq(caps[0], 40u);
+	dm_release_group_contexts(caps, 1u);
+	cr_assert_eq(dropped, 2u);
 }
 
 Test(device_manager_group_contexts, accepts_more_than_sixteen_groups_up_to_the_loader_limits) {

@@ -20,6 +20,7 @@ struct init_state {
 	cap_id_t host_environment_cap;
 	cap_id_t host_shadow_cap;
 	cap_id_t initial_shadow_cap;
+	cap_id_t input_context_cap;
 	cap_id_t vfs_mount_context_cap;
 	cap_id_t vfs_identity_request;
 	cap_id_t vfs_identity_reply;

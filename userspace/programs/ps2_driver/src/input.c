@@ -630,7 +630,7 @@ static void cleanup_unstarted(struct ps2_input_server* server) {
 	free(server);
 }
 
-syscall_status_t ps2_input_server_create(const char* service, enum input_device_class device_class,
+syscall_status_t ps2_input_server_create(cap_id_t context, const char* service, enum input_device_class device_class,
 		const struct input_control_descriptor* descriptors, size_t descriptor_count,
 		const struct input_output_descriptor* output_descriptors, size_t output_descriptor_count,
 		cap_id_t driver_activity_cap, struct ps2_input_server** out_server) {
@@ -644,7 +644,7 @@ syscall_status_t ps2_input_server_create(const char* service, enum input_device_
 	bool server_started = false;
 
 	if (out_server != NULL) *out_server = NULL;
-	if (!service_name_valid(service) || out_server == NULL ||
+	if (context == CAP_ID_INVALID || !service_name_valid(service) || out_server == NULL ||
 			(output_descriptor_count != 0u && driver_activity_cap == CAP_ID_INVALID))
 		return SYSCALL_STATUS_BAD_ARGUMENT;
 	server = calloc(1u, sizeof(*server));
@@ -693,15 +693,18 @@ syscall_status_t ps2_input_server_create(const char* service, enum input_device_
 		if (status == SYSCALL_STATUS_OK && drop_status != SYSCALL_STATUS_OK) status = drop_status;
 	}
 	if (status == SYSCALL_STATUS_OK) {
-		struct registry_call_result result = registry_advertise(
-				&server->selector, PS2_INPUT_PROTOCOL_VERSION_MINOR, server->service_cap, INPUT_SERVICE_CLIENT_RIGHTS);
+		struct registry_call_result result = registry_advertise_in_context(context,
+				&server->selector,
+				PS2_INPUT_PROTOCOL_VERSION_MINOR,
+				server->service_cap,
+				INPUT_SERVICE_CLIENT_RIGHTS);
 		status = result.transport_status;
 		advertised = result.status == REGISTRY_STATUS_OK;
 		if (!advertised && status == SYSCALL_STATUS_OK) status = SYSCALL_STATUS_FAILED;
 	}
 	drop_self_info(&self);
 	if (status != SYSCALL_STATUS_OK) {
-		if (advertised) (void)registry_withdraw(&server->selector);
+		if (advertised) (void)registry_withdraw_in_scope(REGISTRY_SCOPE_CONTEXT, context, &server->selector);
 		/* A successfully spawned server retains its state until the process exits. */
 		if (!server_started) cleanup_unstarted(server);
 		return status;

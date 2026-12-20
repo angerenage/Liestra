@@ -4,15 +4,21 @@ The input chain uses versioned registry services and synchronous capability call
 
 ## Service identities and rights
 
-| Service | Registry identity | Client rights |
-| --- | --- | --- |
-| Logical input device | `devices/input@1.0/<provider-name>` | call, read, write |
-| Input manager | `input/manager@1.0/default` | call, read, write |
-| Keyboard controller | `input/keyboard@1.0/default` | call, read |
-| Text input | `input/text@1.0/default` | call, read |
-| TTY session | `io/tty@1.0/default` | call, read, write |
+| Service | Registry identity | Scope | Client rights |
+| --- | --- | --- | --- |
+| Logical input device | `devices/input@1.0/<provider-name>` | input context | call, read, write |
+| Input manager | `input/manager@1.0/default` | input context | call, read, write |
+| Keyboard controller | `input/keyboard@1.0/default` | input context | call, read |
+| Text input | `input/text@1.0/default` | input context | call, read |
+| TTY session | `io/tty@1.0/default` | global | call, read, write |
 
-The table gives public registry grants. The exact constants are in `userspace/include/protocol/input.h` and the protocol headers under each service's `include/protocol/` directory. The registry can retain broader rights than it advertises. The framebuffer terminal uses a private protocol and is not advertised in the registry. Init receives its capability directly and delegates the rights needed by the TTY. The TTY retains controller and owner rights for trusted grants from init.
+The rights in the table are available to clients that can discover each service's scope. The exact constants are in `userspace/include/protocol/input.h` and the protocol headers under each service's `include/protocol/` directory. The framebuffer terminal uses a private protocol and is not advertised in the registry. Init receives its capability directly and delegates the rights needed by the TTY. The TTY retains controller and owner rights for trusted grants from init.
+
+Init creates an input context and associates it with the `input` identity group. The terminal, input manager, keyboard controller, and text input use that context for registry discovery. The device manager elevates through the Identity Manager and supplies the resulting context to drivers that request `input` in their catalog entries. Context-scoped input advertisements are visible to holders of that context.
+
+Init creates the context because the framebuffer terminal starts before the installed input manager and needs the context for its input workers. The Identity Manager becomes available later in startup, when init binds the context to the group.
+
+The boot policy permits the initial `root` context to elevate to `input`. The current interactive shell shares that root context, so programs it launches can also elevate and access raw input. The shell is trusted until a later login stage gives it a separate session context.
 
 ## Logical input devices
 
@@ -52,6 +58,6 @@ This ordering prevents a lost wakeup when a Signal is already pending. It does n
 
 Unlike retained input histories, a Stream has shared read and write cursors for all grants to the same object. Reads may block by leaving the capability call pending. A successful empty response to a nonempty read means end of stream, not temporary unavailability.
 
-The terminal and TTY session implement readable and writable Stream operations. Terminal Stream reads and writes require manage authority and the corresponding read or write right. TTY reads follow foreground and exclusive ownership, and TTY writes use the active output attributes. Standard I/O wrappers in `userspace/system/display.c` repeatedly issue writes until the complete caller buffer is accepted.
+The terminal and TTY session implement readable and writable Stream operations. Terminal Stream access requires privileged rights. Ordinary clients use the TTY, which applies terminal attributes and exclusive ownership. Standard I/O wrappers in `userspace/system/display.c` repeatedly issue writes until the complete caller buffer is accepted.
 
 Continue with [input manager aggregation](input-manager.md) or [terminal input conversion](terminal-input.md).

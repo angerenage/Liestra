@@ -1,4 +1,5 @@
 #include <setjmp.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -252,6 +253,39 @@ static struct identity_policy* parse(const char* yaml) {
 	cr_assert_eq(identity_configuration_parse((const uint8_t*)yaml, strlen(yaml), &p), SYSCALL_STATUS_OK);
 	cr_assert_not_null(p);
 	return p;
+}
+
+Test(identity_manager, boot_policy_allows_root_to_elevate_to_input_and_mount) {
+	FILE* file = fopen(BOOT_IDENTITIES_PATH, "rb");
+	cr_assert_not_null(file);
+	cr_assert_eq(fseek(file, 0, SEEK_END), 0);
+	long size = ftell(file);
+	cr_assert_gt(size, 0);
+	cr_assert_eq(fseek(file, 0, SEEK_SET), 0);
+	uint8_t* data = malloc((size_t)size);
+	cr_assert_not_null(data);
+	cr_assert_eq(fread(data, 1u, (size_t)size, file), (size_t)size);
+	cr_assert_eq(fclose(file), 0);
+	struct identity_policy* policy = NULL;
+	cr_assert_eq(identity_configuration_parse(data, (size_t)size, &policy), SYSCALL_STATUS_OK);
+	free(data);
+
+	identity_gid_t root = IDENTITY_ID_INVALID, input = IDENTITY_ID_INVALID, mount = IDENTITY_ID_INVALID;
+	for (size_t i = 0u; i < policy->group_count; i++) {
+		if (strcmp(policy->groups[i].name, "root") == 0) root = policy->groups[i].gid;
+		if (strcmp(policy->groups[i].name, "input") == 0) input = policy->groups[i].gid;
+		if (strcmp(policy->groups[i].name, "mount") == 0) mount = policy->groups[i].gid;
+	}
+	cr_assert_neq(root, IDENTITY_ID_INVALID);
+	cr_assert_neq(input, IDENTITY_ID_INVALID);
+	cr_assert_neq(mount, IDENTITY_ID_INVALID);
+	struct identity_path path;
+	cr_assert(identity_policy_find_path(policy, IDENTITY_ID_INVALID, root, mount, true, &path));
+	cr_assert(identity_policy_find_path(policy, IDENTITY_ID_INVALID, root, input, true, &path));
+	cr_assert(identity_policy_find_path(policy, 0u, root, input, true, &path));
+	cr_assert_not(identity_policy_find_path(policy, IDENTITY_ID_INVALID, input, root, true, &path));
+	cr_assert_not(identity_policy_find_path(policy, IDENTITY_ID_INVALID, input, mount, true, &path));
+	free(policy);
 }
 
 static void init(const char* yaml) {

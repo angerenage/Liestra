@@ -11,6 +11,7 @@
 #include <system/signal.h>
 #include <system/thread.h>
 #include <system/time.h>
+#include <runtime/context.h>
 #include <runtime/input_manager.h>
 #include <runtime/log.h>
 #include <runtime/registry_publication.h>
@@ -919,8 +920,11 @@ bool keyboard_controller_initialize(struct keyboard_controller* controller) {
 				&controller->service_cap);
 	if (status == SYSCALL_STATUS_OK && !keyboard_controller_server_start(controller)) status = SYSCALL_STATUS_FAILED;
 	if (status == SYSCALL_STATUS_OK) {
-		struct registry_call_result result = registry_advertise(
-				&keyboard_selector, KEYBOARD_PROTOCOL_VERSION_MINOR, controller->service_cap, KEYBOARD_CLIENT_RIGHTS);
+		struct registry_call_result result = registry_advertise_in_context(context_get_capability(),
+				&keyboard_selector,
+				KEYBOARD_PROTOCOL_VERSION_MINOR,
+				controller->service_cap,
+				KEYBOARD_CLIENT_RIGHTS);
 		if (result.transport_status != SYSCALL_STATUS_OK || result.status != REGISTRY_STATUS_OK)
 			status = SYSCALL_STATUS_FAILED;
 	}

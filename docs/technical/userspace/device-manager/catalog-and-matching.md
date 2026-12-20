@@ -24,7 +24,7 @@ At startup, `main()` loads `/boot/boot-drivers.yaml`, which is built from `users
 
 After configured mounts are ready, `update_driver_catalog()` in `userspace/programs/init/src/supervisor.c` obtains the manager control capability with `CAP_WRITE` through the registry and requests `/etc/drivers.yaml`. That file is built from `userspace/config/drivers.yaml`, uses installed `/bin` executables, and adds the non-boot input drivers.
 
-The Identity Manager starts only after the root filesystem is mounted, so group context slots for boot drivers are initially invalid. Existing boot drivers retain their original declaration when the installed catalog is activated, changing their requested contexts takes effect on a future launch, not on the already running process.
+The Identity Manager starts before the device manager and loads the boot identity catalogue before boot drivers are launched. Existing boot drivers retain their original declaration when the installed catalog is activated, changing their requested contexts takes effect on a future launch, not on the already running process.
 
 The manager advertises ordinary control clients only `CAP_CALL | CAP_READ`. The registry retains `CAP_WRITE`, allowing init's privileged `registry_grant()` path to obtain `DEVICE_MANAGER_CONTROL_RIGHTS` for replacement.
 

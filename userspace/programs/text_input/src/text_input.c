@@ -13,6 +13,7 @@
 #include <system/process.h>
 #include <system/signal.h>
 #include <system/time.h>
+#include <runtime/context.h>
 #include <runtime/keyboard.h>
 #include <runtime/log.h>
 #include <runtime/registry_publication.h>
@@ -31,8 +32,11 @@ static const struct registry_service_selector text_input_selector = {
 
 static bool advertise(struct text_input* input) {
 	if (input->advertised) return true;
-	struct registry_call_result result = registry_advertise(
-			&text_input_selector, TEXT_INPUT_PROTOCOL_VERSION_MINOR, input->service_cap, TEXT_INPUT_CLIENT_RIGHTS);
+	struct registry_call_result result = registry_advertise_in_context(context_get_capability(),
+			&text_input_selector,
+			TEXT_INPUT_PROTOCOL_VERSION_MINOR,
+			input->service_cap,
+			TEXT_INPUT_CLIENT_RIGHTS);
 	if (result.transport_status != SYSCALL_STATUS_OK || result.status != REGISTRY_STATUS_OK) return false;
 	input->advertised = true;
 	printf("text input: advertised %s/%s@%u.%u/%s\n",
@@ -46,7 +50,8 @@ static bool advertise(struct text_input* input) {
 
 static bool withdraw_service(struct text_input* input) {
 	if (!input->advertised) return true;
-	struct registry_call_result result = registry_withdraw(&text_input_selector);
+	struct registry_call_result result =
+			registry_withdraw_in_scope(REGISTRY_SCOPE_CONTEXT, context_get_capability(), &text_input_selector);
 	if (result.transport_status != SYSCALL_STATUS_OK ||
 			(result.status != REGISTRY_STATUS_OK && result.status != REGISTRY_STATUS_NOT_FOUND))
 		return false;

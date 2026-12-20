@@ -138,8 +138,9 @@ static syscall_status_t install_input_stream(const struct init_state* init, proc
 
 static bool bootstrap_launch_internal(const struct init_state* init, const char* module_name, const char* description,
 		size_t argc, const char* const argv[], size_t capability_count,
-		const struct program_capability_argument capabilities[], enum bootstrap_input_source input_source,
-		bool delegatable_output, bool global_publication, process_id_t* out_pid, cap_id_t* out_process_cap) {
+		const struct program_capability_argument capabilities[], cap_id_t startup_context,
+		enum bootstrap_input_source input_source, bool delegatable_output, bool global_publication,
+		process_id_t* out_pid, cap_id_t* out_process_cap) {
 	struct module_provider_resolve_response module = {.cap = CAP_ID_INVALID};
 	struct loader_load_response loaded;
 	struct process_info_response process_info;
@@ -239,7 +240,7 @@ static bool bootstrap_launch_internal(const struct init_state* init, const char*
 			goto fail;
 		}
 	}
-	cap_id_t current_context = context_get_capability();
+	cap_id_t current_context = startup_context == CAP_ID_INVALID ? context_get_capability() : startup_context;
 	if (current_context != CAP_ID_INVALID) {
 		status = cap_delegate(current_context, process_info.pid, CONTEXT_DEFAULT_RIGHTS, &context_cap);
 		if (status != SYSCALL_STATUS_OK) {
@@ -363,6 +364,7 @@ bool bootstrap_launch_registry(struct init_state* init, cap_id_t* out_process_ca
 			arguments,
 			1u,
 			&capability,
+			CAP_ID_INVALID,
 			BOOTSTRAP_INPUT_NONE,
 			false,
 			false,
@@ -394,6 +396,17 @@ bool bootstrap_launch_registry(struct init_state* init, cap_id_t* out_process_ca
 	return true;
 }
 
+static syscall_status_t create_service_context(cap_id_t environment, const char* name, cap_id_t* context) {
+	cap_id_t shadow = CAP_ID_INVALID;
+	syscall_status_t status = environment_create_context(environment, name, CONTEXT_DEFAULT_RIGHTS, context, &shadow);
+	if (status == SYSCALL_STATUS_OK) status = cap_drop(shadow);
+	if (status != SYSCALL_STATUS_OK && *context != CAP_ID_INVALID) {
+		(void)cap_drop(*context);
+		*context = CAP_ID_INVALID;
+	}
+	return status;
+}
+
 bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_process_cap) {
 	char init_pid_argument[32];
 	const char* arguments[] = {init_pid_argument};
@@ -405,6 +418,7 @@ bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_pro
 	cap_id_t ready_cap = CAP_ID_INVALID;
 	cap_id_t context_cap = CAP_ID_INVALID;
 	cap_id_t context_shadow = CAP_ID_INVALID;
+	cap_id_t input_context = CAP_ID_INVALID;
 	syscall_status_t status;
 	bool launched;
 
@@ -441,6 +455,7 @@ bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_pro
 			arguments,
 			CONTEXT_MANAGER_STARTUP_CAPABILITY_COUNT,
 			capabilities,
+			CAP_ID_INVALID,
 			BOOTSTRAP_INPUT_NONE,
 			false,
 			true,
@@ -461,6 +476,8 @@ bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_pro
 	status = environment_create_context(
 			message.payload.args[1], "initial", CONTEXT_DEFAULT_RIGHTS, &context_cap, &context_shadow);
 	if (status != SYSCALL_STATUS_OK) goto failed;
+	status = create_service_context(message.payload.args[1], "input", &input_context);
+	if (status != SYSCALL_STATUS_OK) goto failed;
 	if (context_set_capability(context_cap) != SYSCALL_STATUS_OK) {
 		(void)context_set_capability(CAP_ID_INVALID);
 		goto failed;
@@ -470,8 +487,12 @@ bool bootstrap_launch_context_manager(struct init_state* init, cap_id_t* out_pro
 	init->host_environment_cap = message.payload.args[1];
 	init->host_shadow_cap = message.payload.args[2];
 	init->initial_shadow_cap = context_shadow;
+	init->input_context_cap = input_context;
 	return true;
 failed:
+	if (input_context != CAP_ID_INVALID) (void)cap_drop(input_context);
+	if (context_cap != CAP_ID_INVALID) (void)cap_drop(context_cap);
+	if (context_shadow != CAP_ID_INVALID) (void)cap_drop(context_shadow);
 	(void)process_kill(*out_process_cap, PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);
 	(void)process_wait(*out_process_cap, NULL);
 	*out_process_cap = CAP_ID_INVALID;
@@ -488,6 +509,7 @@ bool bootstrap_launch(const struct init_state* init, const char* module_name, co
 			argv,
 			capability_count,
 			capabilities,
+			CAP_ID_INVALID,
 			BOOTSTRAP_INPUT_NONE,
 			false,
 			true,
@@ -505,6 +527,7 @@ bool bootstrap_launch_terminal_session(const struct init_state* init, const char
 			argv,
 			capability_count,
 			capabilities,
+			CAP_ID_INVALID,
 			BOOTSTRAP_INPUT_TERMINAL,
 			false,
 			true,
@@ -522,9 +545,29 @@ bool bootstrap_launch_interactive(const struct init_state* init, const char* mod
 			argv,
 			capability_count,
 			capabilities,
+			CAP_ID_INVALID,
 			BOOTSTRAP_INPUT_TTY_SESSION,
 			true,
 			false,
+			NULL,
+			out_process_cap);
+}
+
+bool bootstrap_launch_in_context(const struct init_state* init, cap_id_t context, const char* module_name,
+		const char* description, size_t argc, const char* const argv[], size_t capability_count,
+		const struct program_capability_argument capabilities[], cap_id_t* out_process_cap) {
+	if (context == CAP_ID_INVALID) return false;
+	return bootstrap_launch_internal(init,
+			module_name,
+			description,
+			argc,
+			argv,
+			capability_count,
+			capabilities,
+			context,
+			BOOTSTRAP_INPUT_NONE,
+			false,
+			true,
 			NULL,
 			out_process_cap);
 }
@@ -570,8 +613,9 @@ static syscall_status_t acquire_output_stream(
 
 static bool installed_launch_internal(const struct init_state* init, const char* file_name, const char* description,
 		size_t argc, const char* const argv[], size_t capability_count,
-		const struct program_capability_argument capabilities[], enum bootstrap_input_source input_source,
-		bool delegatable_output, bool global_publication, cap_id_t* out_process_cap) {
+		const struct program_capability_argument capabilities[], cap_id_t startup_context,
+		enum bootstrap_input_source input_source, bool delegatable_output, bool global_publication,
+		cap_id_t* out_process_cap) {
 	const struct registry_protocol_query vfs_query = {
 		.namespace_path = VFS_NAMESPACE,
 		.protocol = VFS_PROTOCOL_NAME,
@@ -620,7 +664,9 @@ static bool installed_launch_internal(const struct init_state* init, const char*
 				(unsigned)open_result.status);
 		goto cleanup;
 	}
-	status = program_load(INSTALLED_PROGRAM_LOADER, executable.capability, file_name, file_name_size, &loaded);
+	cap_id_t selected_context = startup_context == CAP_ID_INVALID ? context_get_capability() : startup_context;
+	status = program_load_with_context(
+			INSTALLED_PROGRAM_LOADER, selected_context, executable.capability, file_name, file_name_size, &loaded);
 	if (status != SYSCALL_STATUS_OK) {
 		printf("init: loading %s failed: %u\n", path, (unsigned)status);
 		goto cleanup;
@@ -707,6 +753,25 @@ bool installed_launch(const struct init_state* init, const char* file_name, cons
 			argv,
 			capability_count,
 			capabilities,
+			CAP_ID_INVALID,
+			BOOTSTRAP_INPUT_NONE,
+			false,
+			true,
+			out_process_cap);
+}
+
+bool installed_launch_in_context(const struct init_state* init, cap_id_t context, const char* file_name,
+		const char* description, size_t argc, const char* const argv[], size_t capability_count,
+		const struct program_capability_argument capabilities[], cap_id_t* out_process_cap) {
+	if (context == CAP_ID_INVALID) return false;
+	return installed_launch_internal(init,
+			file_name,
+			description,
+			argc,
+			argv,
+			capability_count,
+			capabilities,
+			context,
 			BOOTSTRAP_INPUT_NONE,
 			false,
 			true,
@@ -752,6 +817,7 @@ bool bootstrap_launch_terminal(struct init_state* init, cap_id_t framebuffer, ca
 				args,
 				TERMINAL_STARTUP_CAPABILITY_COUNT,
 				caps,
+				init->input_context_cap,
 				BOOTSTRAP_INPUT_NONE,
 				false,
 				true,
@@ -884,8 +950,10 @@ bool bootstrap_launch_identity_manager(struct init_state* init, cap_id_t* out_pr
 
 	syscall_status_t binding =
 			init_bind_root_group(message.payload.args[0], message.payload.args[2], context_get_capability());
+	if (binding == SYSCALL_STATUS_OK)
+		binding = init_bind_input_group(message.payload.args[0], message.payload.args[2], init->input_context_cap);
 	if (binding != SYSCALL_STATUS_OK) {
-		printf("init: failed to bind root group: %u\n", (unsigned)binding);
+		printf("init: failed to bind system groups: %u\n", (unsigned)binding);
 		(void)cap_drop(message.payload.args[0]);
 		(void)cap_drop(message.payload.args[1]);
 		(void)cap_drop(message.payload.args[2]);
@@ -996,6 +1064,7 @@ bool installed_launch_terminal_session(const struct init_state* init, const char
 			argv,
 			capability_count,
 			capabilities,
+			CAP_ID_INVALID,
 			BOOTSTRAP_INPUT_TERMINAL,
 			false,
 			true,
@@ -1012,6 +1081,7 @@ bool installed_launch_interactive(const struct init_state* init, const char* fil
 			argv,
 			capability_count,
 			capabilities,
+			CAP_ID_INVALID,
 			BOOTSTRAP_INPUT_TTY_SESSION,
 			true,
 			false,
