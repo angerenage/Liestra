@@ -3,12 +3,13 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
+#include <system/display.h>
 #include <runtime/tty_session.h>
 
 #include "editor.h"
 #include "shell.h"
+#include "tty.h"
 
 enum input_state {
 	INPUT_STATE_TEXT,
@@ -20,6 +21,7 @@ enum input_state {
 enum character_read_result {
 	CHARACTER_READ_OK,
 	CHARACTER_READ_INVALID,
+	CHARACTER_READ_SUSPENDED,
 	CHARACTER_READ_FAILED,
 };
 
@@ -31,9 +33,11 @@ struct history_navigation {
 	bool draft_saved;
 };
 
-static bool read_input_byte(struct shell* shell, uint8_t* out_byte) {
-	if (shell == NULL || out_byte == NULL) return false;
-	return read(0, out_byte, 1u) == 1;
+static syscall_status_t read_input_byte(struct shell* shell, uint8_t* out_byte) {
+	if (shell == NULL || out_byte == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
+	size_t size = 0u;
+	syscall_status_t status = display_read(out_byte, 1u, &size);
+	return status == SYSCALL_STATUS_OK && size != 1u ? SYSCALL_STATUS_FAILED : status;
 }
 
 static enum character_read_result read_character(
@@ -48,7 +52,9 @@ static enum character_read_result read_character(
 	else return CHARACTER_READ_INVALID;
 	for (size_t i = 1u; i < size; i++) {
 		uint8_t byte;
-		if (!read_input_byte(shell, &byte)) return CHARACTER_READ_FAILED;
+		syscall_status_t status = read_input_byte(shell, &byte);
+		if (status == SYSCALL_STATUS_UNAVAILABLE) return CHARACTER_READ_SUSPENDED;
+		if (status != SYSCALL_STATUS_OK) return CHARACTER_READ_FAILED;
 		if ((byte & 0xc0u) != 0x80u) return CHARACTER_READ_INVALID;
 		character[i] = (char)byte;
 	}
@@ -115,6 +121,11 @@ static bool handle_escape_key(struct shell* shell, struct shell_line_editor* edi
 	}
 }
 
+static bool resume_editor(struct shell* shell, struct shell_line_editor* editor) {
+	bool waited;
+	return shell_tty_wait(shell->tty_cap, &waited) == SYSCALL_STATUS_OK && shell_line_editor_resume(editor);
+}
+
 enum shell_input_result shell_read_line(struct shell* shell, char* line, size_t capacity, size_t* out_size) {
 	struct shell_line_editor editor;
 	struct history_navigation navigation;
@@ -123,6 +134,8 @@ enum shell_input_result shell_read_line(struct shell* shell, char* line, size_t 
 	enum input_state state = INPUT_STATE_TEXT;
 	bool csi_valid = true;
 	enum shell_input_result input_result;
+	uint64_t output_generation = display_unavailable_generation();
+	uint64_t tty_generation = shell_tty_generation();
 
 	if (shell == NULL || line == NULL || capacity == 0u || capacity > SHELL_LINE_CAPACITY || out_size == NULL)
 		return SHELL_INPUT_FAILED;
@@ -131,7 +144,27 @@ enum shell_input_result shell_read_line(struct shell* shell, char* line, size_t 
 	*out_size = 0u;
 	for (;;) {
 		uint8_t byte;
-		if (!read_input_byte(shell, &byte)) {
+		if (output_generation != display_unavailable_generation() || tty_generation != shell_tty_generation()) {
+			if (!resume_editor(shell, &editor)) {
+				input_result = SHELL_INPUT_FAILED;
+				break;
+			}
+			output_generation = display_unavailable_generation();
+			tty_generation = shell_tty_generation();
+			state = INPUT_STATE_TEXT;
+		}
+		syscall_status_t read_status = read_input_byte(shell, &byte);
+		if (read_status == SYSCALL_STATUS_UNAVAILABLE) {
+			if (!resume_editor(shell, &editor)) {
+				input_result = SHELL_INPUT_FAILED;
+				break;
+			}
+			output_generation = display_unavailable_generation();
+			tty_generation = shell_tty_generation();
+			state = INPUT_STATE_TEXT;
+			continue;
+		}
+		if (read_status != SYSCALL_STATUS_OK) {
 			input_result = SHELL_INPUT_FAILED;
 			break;
 		}
@@ -188,7 +221,7 @@ enum shell_input_result shell_read_line(struct shell* shell, char* line, size_t 
 			break;
 		}
 		if (byte == 0x03u) {
-			syscall_status_t copied = tty_session_copy_selection(shell->tty_cap);
+			syscall_status_t copied = shell_tty_copy_selection(shell->tty_cap);
 			if (copied == SYSCALL_STATUS_OK) continue;
 			if (copied != SYSCALL_STATUS_UNAVAILABLE) {
 				input_result = SHELL_INPUT_FAILED;
@@ -229,6 +262,16 @@ enum shell_input_result shell_read_line(struct shell* shell, char* line, size_t 
 		char character[4];
 		size_t character_size;
 		enum character_read_result result = read_character(shell, byte, character, &character_size);
+		if (result == CHARACTER_READ_SUSPENDED) {
+			if (!resume_editor(shell, &editor)) {
+				input_result = SHELL_INPUT_FAILED;
+				break;
+			}
+			output_generation = display_unavailable_generation();
+			tty_generation = shell_tty_generation();
+			state = INPUT_STATE_TEXT;
+			continue;
+		}
 		if (result == CHARACTER_READ_FAILED) {
 			input_result = SHELL_INPUT_FAILED;
 			break;

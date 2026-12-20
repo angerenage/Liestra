@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include <base/cap.h>
 #include <base/display.h>
@@ -15,6 +16,12 @@ syscall_status_t display_exchange_standard_streams(cap_id_t stdin_cap, cap_id_t 
 
 /* Read borrowed Stream capability IDs that remain valid until the next replacement. */
 void display_get_standard_streams(cap_id_t* out_stdin_cap, cap_id_t* out_stdout_cap, cap_id_t* out_stderr_cap);
+
+/* Retry temporary unavailability for these output Stream grants only. */
+void display_retry_unavailable_output(cap_id_t stdout_cap, cap_id_t stderr_cap);
+
+/* Incremented when a configured output Stream becomes temporarily unavailable. */
+uint64_t display_unavailable_generation(void);
 
 /* Read from the process standard input Stream. */
 syscall_status_t display_read(void* data, size_t capacity, size_t* out_read);

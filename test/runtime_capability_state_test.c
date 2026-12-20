@@ -16,6 +16,7 @@ static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t test_condition = PTHREAD_COND_INITIALIZER;
 static bool write_entered;
 static bool release_write;
+static unsigned unavailable_writes, stream_write_calls;
 static cap_id_t dropped[32];
 static size_t dropped_count;
 static size_t registry_info_calls;
@@ -46,6 +47,11 @@ syscall_status_t cap_drop(cap_id_t capability) {
 	return SYSCALL_STATUS_OK;
 }
 
+syscall_status_t sleep_ms(size_t milliseconds) {
+	(void)milliseconds;
+	return SYSCALL_STATUS_OK;
+}
+
 syscall_status_t stream_read(cap_id_t stream_cap, void* data, size_t capacity, size_t* out_read) {
 	(void)stream_cap;
 	(void)data;
@@ -58,6 +64,12 @@ syscall_status_t stream_write(cap_id_t stream_cap, const void* data, size_t size
 	(void)stream_cap;
 	(void)data;
 	pthread_mutex_lock(&test_lock);
+	stream_write_calls++;
+	if (unavailable_writes != 0u) {
+		unavailable_writes--;
+		pthread_mutex_unlock(&test_lock);
+		return SYSCALL_STATUS_UNAVAILABLE;
+	}
 	write_entered = true;
 	pthread_cond_broadcast(&test_condition);
 	while (!release_write) pthread_cond_wait(&test_condition, &test_lock);
@@ -315,11 +327,30 @@ static bool registry_context_selection(void) {
 	return registry_acquire_in_context(CAP_ID_INVALID, &query, "test", &handle).status == REGISTRY_STATUS_DENIED;
 }
 
+static bool configured_output_streams_retry_unavailability(void) {
+	if (display_set_standard_streams(CAP_ID_INVALID, 71u, 72u) != SYSCALL_STATUS_OK) return false;
+	display_retry_unavailable_output(71u, 72u);
+	release_write = true;
+	unavailable_writes = 2u;
+	stream_write_calls = 0u;
+	uint64_t before = display_unavailable_generation();
+	if (display_write("x", 1u) != SYSCALL_STATUS_OK || stream_write_calls != 3u ||
+			display_unavailable_generation() != before + 1u)
+		return false;
+	if (display_set_standard_streams(CAP_ID_INVALID, 73u, 73u) != SYSCALL_STATUS_OK) return false;
+	unavailable_writes = 1u;
+	if (display_write("x", 1u) != SYSCALL_STATUS_UNAVAILABLE || display_unavailable_generation() != before + 1u)
+		return false;
+	display_retry_unavailable_output(CAP_ID_INVALID, CAP_ID_INVALID);
+	return true;
+}
+
 int main(void) {
 	if (!standard_stream_replacement_waits_for_users()) return 1;
 	if (!setters_drop_replaced_grants_once()) return 2;
 	if (!registry_replacement_invalidates_pid_cache()) return 3;
 	if (!registry_replacement_waits_for_complete_operation()) return 4;
 	if (!registry_context_selection()) return 5;
+	if (!configured_output_streams_retry_unavailability()) return 6;
 	return 0;
 }

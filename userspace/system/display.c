@@ -2,6 +2,7 @@
 #include <stddef.h>
 
 #include <system/capability.h>
+#include <system/time.h>
 #include <runtime/stream.h>
 
 static cap_id_t stdin_stream_cap = CAP_ID_INVALID;
@@ -10,6 +11,18 @@ static cap_id_t stderr_stream_cap = CAP_ID_INVALID;
 static size_t standard_stream_users;
 static bool standard_streams_locked;
 static bool standard_streams_replacing;
+static cap_id_t retry_stdout_cap;
+static cap_id_t retry_stderr_cap;
+static uint64_t unavailable_generation;
+
+void display_retry_unavailable_output(cap_id_t stdout_cap, cap_id_t stderr_cap) {
+	__atomic_store_n(&retry_stdout_cap, stdout_cap, __ATOMIC_RELEASE);
+	__atomic_store_n(&retry_stderr_cap, stderr_cap, __ATOMIC_RELEASE);
+}
+
+uint64_t display_unavailable_generation(void) {
+	return __atomic_load_n(&unavailable_generation, __ATOMIC_ACQUIRE);
+}
 
 static void standard_streams_lock(void) {
 	while (__atomic_test_and_set(&standard_streams_locked, __ATOMIC_ACQUIRE)) __asm__ volatile("" ::: "memory");
@@ -121,13 +134,28 @@ syscall_status_t display_read(void* data, size_t capacity, size_t* out_read) {
 
 static syscall_status_t display_write_stream(cap_id_t stream_cap, const char* data, size_t length) {
 	size_t offset = 0u;
+	bool waiting = false;
 
 	if (stream_cap == CAP_ID_INVALID) return SYSCALL_STATUS_UNAVAILABLE;
 	if (length != 0u && data == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
+
 	while (offset < length) {
 		size_t written = 0u;
 		syscall_status_t status = stream_write(stream_cap, data + offset, length - offset, &written);
+		if (status == SYSCALL_STATUS_UNAVAILABLE &&
+				(stream_cap == __atomic_load_n(&retry_stdout_cap, __ATOMIC_ACQUIRE) ||
+						stream_cap == __atomic_load_n(&retry_stderr_cap, __ATOMIC_ACQUIRE))) {
+			if (!waiting) __atomic_add_fetch(&unavailable_generation, 1u, __ATOMIC_RELEASE);
+			waiting = true;
+
+			if (sleep_ms(50u) != SYSCALL_STATUS_OK) return status;
+			continue;
+		}
+
 		if (status != SYSCALL_STATUS_OK) return status;
+
+		waiting = false;
+
 		if (written == 0u || written > length - offset) return SYSCALL_STATUS_FAILED;
 		offset += written;
 	}

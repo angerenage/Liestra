@@ -11,6 +11,7 @@ shell_elf = executable('shell.elf',
 		'src/main.c',
 		'src/program.c',
 		'src/shell.c',
+		'src/tty.c',
 	),
 	c_args : userspace_c_args,
 	include_directories : userspace_inc,
@@ -23,3 +24,14 @@ shell_elf = executable('shell.elf',
 )
 
 userspace_programs += shell_elf
+
+if get_option('tests')
+	hosted_test_suites += [{
+		'name': 'shell_tty',
+		'sources': files('test/tty.c', 'src/tty.c'),
+		'include_directories': [include_directories('../../include', 'src')],
+		'dependencies': [tty_session_protocol_dep],
+		'link_target': 'base',
+		'suites': ['unit', 'userspace'],
+	}]
+endif

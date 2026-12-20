@@ -10,6 +10,7 @@
 #include <runtime/tty_session.h>
 
 #include "shell.h"
+#include "tty.h"
 
 #define SHELL_QUOTE_COLOR "\x1b[33m"
 #define SHELL_DEFAULT_COLOR "\x1b[0m"
@@ -135,7 +136,7 @@ static enum selection_range_result read_selection_range(
 	struct tty_session_selection_position last;
 	syscall_status_t status;
 
-	status = tty_session_get_selection(editor->shell->tty_cap, &selection);
+	status = shell_tty_get_selection(editor->shell->tty_cap, &selection);
 	if (status == SYSCALL_STATUS_UNAVAILABLE) {
 		editor->selection_active = false;
 		return SELECTION_RANGE_UNAVAILABLE;
@@ -159,7 +160,7 @@ static enum selection_range_result read_selection_range(
 
 static bool clear_selection(struct shell_line_editor* editor) {
 	if (!editor->selection_active) return true;
-	if (tty_session_clear_selection(editor->shell->tty_cap) != SYSCALL_STATUS_OK) return false;
+	if (shell_tty_clear_selection(editor->shell->tty_cap) != SYSCALL_STATUS_OK) return false;
 	editor->selection_active = false;
 	return true;
 }
@@ -356,7 +357,7 @@ static bool redraw_window(struct shell_line_editor* editor, size_t target_positi
 	editor->render_size = 0u;
 	if (!append_string(editor, "\x1b[2J\x1b[H") || !write_render(editor)) return false;
 	if (!shell_write_prompt(editor->shell)) return false;
-	if (tty_session_get_cursor(editor->shell->tty_cap, &cursor) != SYSCALL_STATUS_OK ||
+	if (shell_tty_get_cursor(editor->shell->tty_cap, &cursor) != SYSCALL_STATUS_OK ||
 			!update_screen_origin(editor, &cursor))
 		return false;
 	current_position = prompt_position + count_codepoints(editor->line, end_offset);
@@ -451,7 +452,7 @@ static bool erase_range(struct shell_line_editor* editor, struct selection_range
 	if (range.first >= range.last || range.last > editor->size) return false;
 	old_cursor_position = line_position(editor, editor->cursor);
 	old_end_position = line_position(editor, editor->size);
-	if (tty_session_clear_selection(editor->shell->tty_cap) != SYSCALL_STATUS_OK) return false;
+	if (shell_tty_clear_selection(editor->shell->tty_cap) != SYSCALL_STATUS_OK) return false;
 	editor->selection_active = false;
 	memmove(editor->line + range.first, editor->line + range.last, editor->size - range.last);
 	editor->size -= range.last - range.first;
@@ -477,7 +478,7 @@ bool shell_line_editor_initialize(
 	if (editor == NULL || shell == NULL || shell->terminal_columns == 0u || shell->terminal_rows == 0u ||
 			line == NULL || capacity == 0u)
 		return false;
-	if (tty_session_get_cursor(shell->tty_cap, &cursor) != SYSCALL_STATUS_OK ||
+	if (shell_tty_get_cursor(shell->tty_cap, &cursor) != SYSCALL_STATUS_OK ||
 			cursor.column >= shell->terminal_columns || cursor.row >= shell->terminal_rows ||
 			cursor.column != shell_prompt_width(shell) % shell->terminal_columns)
 		return false;
@@ -487,6 +488,34 @@ bool shell_line_editor_initialize(
 		.capacity = capacity,
 	};
 	return update_screen_origin(editor, &cursor);
+}
+
+bool shell_line_editor_resume(struct shell_line_editor* editor) {
+	struct tty_session_get_cursor_response cursor;
+	if (editor == NULL) return false;
+	editor->selection_active = false;
+
+	if (!shell_write_prompt(editor->shell) ||
+			shell_tty_get_cursor(editor->shell->tty_cap, &cursor) != SYSCALL_STATUS_OK ||
+			!update_screen_origin(editor, &cursor))
+		return false;
+
+	size_t prompt = shell_prompt_width(editor->shell);
+	size_t end = line_position(editor, editor->size);
+	size_t target = line_position(editor, editor->cursor);
+
+	if (!position_visible_at(editor, end, origin_after_render(editor, end)) ||
+			!position_visible_at(editor, target, origin_after_render(editor, end)))
+		return redraw_window(editor, target);
+
+	editor->render_size = 0u;
+
+	if (!append_colored_line(editor, 0u, editor->size) || !append_normalized_wrap(editor, prompt, end)) return false;
+
+	editor->screen_origin_row = origin_after_render(editor, end);
+
+	if (!append_cursor_move(editor, end, target)) return false;
+	return write_render(editor);
 }
 
 void shell_line_editor_destroy(struct shell_line_editor* editor) {
@@ -560,7 +589,7 @@ bool shell_line_editor_cut(struct shell_line_editor* editor) {
 	result = read_selection_range(editor, &range);
 	if (result == SELECTION_RANGE_FAILED) return false;
 	if (result != SELECTION_RANGE_AVAILABLE) return true;
-	if (tty_session_set_clipboard(editor->shell->tty_cap, editor->line + range.first, range.last - range.first) !=
+	if (shell_tty_set_clipboard(editor->shell->tty_cap, editor->line + range.first, range.last - range.first) !=
 			SYSCALL_STATUS_OK)
 		return false;
 	return erase_range(editor, range);
@@ -573,7 +602,7 @@ bool shell_line_editor_paste(struct shell_line_editor* editor) {
 	if (text == NULL) return false;
 
 	size_t size = 0u;
-	bool success = tty_session_get_clipboard(editor->shell->tty_cap, text, TTY_SESSION_CLIPBOARD_CAPACITY, &size) ==
+	bool success = shell_tty_get_clipboard(editor->shell->tty_cap, text, TTY_SESSION_CLIPBOARD_CAPACITY, &size) ==
 	               SYSCALL_STATUS_OK;
 	for (size_t i = 0u; success && i < size;) {
 		uint8_t byte = text[i];
@@ -627,12 +656,12 @@ static bool select_to(struct shell_line_editor* editor, size_t next) {
 	anchor = editor->selection_active ? editor->selection_anchor : editor->cursor;
 	if (!move_cursor(editor, next)) return false;
 	if (next == anchor) {
-		if (tty_session_clear_selection(editor->shell->tty_cap) != SYSCALL_STATUS_OK) return false;
+		if (shell_tty_clear_selection(editor->shell->tty_cap) != SYSCALL_STATUS_OK) return false;
 		editor->selection_active = false;
 		return true;
 	}
 	if (!selection_position(editor, anchor, &anchor_position) || !selection_position(editor, next, &focus_position) ||
-			tty_session_set_selection(editor->shell->tty_cap, anchor_position, focus_position) != SYSCALL_STATUS_OK)
+			shell_tty_set_selection(editor->shell->tty_cap, anchor_position, focus_position) != SYSCALL_STATUS_OK)
 		return false;
 	editor->selection_anchor = anchor;
 	editor->selection_active = true;
@@ -656,13 +685,13 @@ bool shell_line_editor_select_all(struct shell_line_editor* editor) {
 
 	if (editor == NULL) return false;
 	if (editor->size == 0u) {
-		if (tty_session_clear_selection(editor->shell->tty_cap) != SYSCALL_STATUS_OK) return false;
+		if (shell_tty_clear_selection(editor->shell->tty_cap) != SYSCALL_STATUS_OK) return false;
 		editor->selection_active = false;
 		return true;
 	}
 	if (editor->cursor != editor->size && !move_cursor(editor, editor->size)) return false;
 	if (!selection_position(editor, 0u, &anchor) || !selection_position(editor, editor->size, &focus) ||
-			tty_session_set_selection(editor->shell->tty_cap, anchor, focus) != SYSCALL_STATUS_OK)
+			shell_tty_set_selection(editor->shell->tty_cap, anchor, focus) != SYSCALL_STATUS_OK)
 		return false;
 	editor->selection_anchor = 0u;
 	editor->selection_active = true;

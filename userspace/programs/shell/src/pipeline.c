@@ -19,6 +19,7 @@
 #include "pipe.h"
 #include "redirect.h"
 #include "shell.h"
+#include "tty.h"
 
 struct stage {
 	cap_id_t input;
@@ -259,7 +260,7 @@ cleanup:
 			ok = false;
 		}
 	}
-	if (foreground && tty_session_restore_foreground(shell->tty_cap) != SYSCALL_STATUS_OK) {
+	if (foreground && shell_tty_restore_foreground(shell->tty_cap) != SYSCALL_STATUS_OK) {
 		diagnostic(NULL, "unable to restore foreground terminal");
 		ok = false;
 	}

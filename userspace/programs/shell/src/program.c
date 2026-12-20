@@ -15,6 +15,7 @@
 #include <runtime/vfs.h>
 
 #include "shell.h"
+#include "tty.h"
 
 #define SHELL_LOADER_SERVICE "elf64"
 #define SHELL_PROGRAM_DIRECTORY "/bin/"
@@ -118,13 +119,13 @@ enum shell_program_result shell_run_program(struct shell* shell, const char* com
 		if (capabilities[i].capability == CAP_ID_INVALID) capabilities[i].rights = 0u;
 	if (!shell_set_editor_mode(shell, false)) goto cleanup;
 	application_mode = true;
-	status = tty_session_begin_foreground(shell->tty_cap, loaded.process_id);
+	status = shell_tty_begin_foreground(shell->tty_cap, loaded.process_id);
 	if (status != SYSCALL_STATUS_OK) goto cleanup;
 	foreground_selected = true;
 	status = program_run(&loaded, argc, argv, PROCESS_STARTUP_CAP_COUNT, capabilities, &running);
 	if (status != SYSCALL_STATUS_OK) goto cleanup;
 	loaded.load_cap = CAP_ID_INVALID;
-	status = tty_session_attach_foreground(shell->tty_cap, shell->tty_owner, running.process_cap, loaded.process_id);
+	status = shell_tty_attach_foreground(shell->tty_cap, shell->tty_owner, running.process_cap, loaded.process_id);
 	if (status != SYSCALL_STATUS_OK) goto cleanup;
 	status = cap_drop(running.thread_cap);
 	if (status != SYSCALL_STATUS_OK) goto cleanup;
@@ -136,7 +137,7 @@ enum shell_program_result shell_run_program(struct shell* shell, const char* com
 	result = exit_code == PROCESS_EXIT_SUCCESS ? SHELL_PROGRAM_OK : SHELL_PROGRAM_EXIT_FAILED;
 
 cleanup:
-	if (foreground_selected && tty_session_restore_foreground(shell->tty_cap) != SYSCALL_STATUS_OK)
+	if (foreground_selected && shell_tty_restore_foreground(shell->tty_cap) != SYSCALL_STATUS_OK)
 		result = SHELL_PROGRAM_FAILED;
 	if (application_mode && !shell_set_editor_mode(shell, true)) result = SHELL_PROGRAM_FAILED;
 	if (executable.capability != CAP_ID_INVALID) (void)cap_drop(executable.capability);
@@ -193,13 +194,13 @@ enum shell_program_result shell_pipeline_start_program(struct shell* shell, cons
 	if (foreground) {
 		if (!shell_set_editor_mode(shell, false)) goto cleanup;
 		application_mode = true;
-		if (tty_session_begin_foreground(shell->tty_cap, loaded.process_id) != SYSCALL_STATUS_OK) goto cleanup;
+		if (shell_tty_begin_foreground(shell->tty_cap, loaded.process_id) != SYSCALL_STATUS_OK) goto cleanup;
 		selected = true;
 	}
 	if (program_run(&loaded, argc, argv, PROCESS_STARTUP_CAP_COUNT, caps, &running) != SYSCALL_STATUS_OK) goto cleanup;
 	loaded.load_cap = CAP_ID_INVALID;
 	if (foreground &&
-			tty_session_attach_foreground(shell->tty_cap, shell->tty_owner, running.process_cap, loaded.process_id) !=
+			shell_tty_attach_foreground(shell->tty_cap, shell->tty_owner, running.process_cap, loaded.process_id) !=
 					SYSCALL_STATUS_OK)
 		goto cleanup;
 	if (cap_drop(running.thread_cap) != SYSCALL_STATUS_OK) goto cleanup;
@@ -210,7 +211,7 @@ enum shell_program_result shell_pipeline_start_program(struct shell* shell, cons
 	application_mode = false;
 	result = SHELL_PROGRAM_OK;
 cleanup:
-	if (selected) (void)tty_session_restore_foreground(shell->tty_cap);
+	if (selected) (void)shell_tty_restore_foreground(shell->tty_cap);
 	if (application_mode) (void)shell_set_editor_mode(shell, true);
 	if (executable.capability != CAP_ID_INVALID) (void)cap_drop(executable.capability);
 	if (loaded.load_cap != CAP_ID_INVALID) (void)program_cancel(loaded.load_cap);

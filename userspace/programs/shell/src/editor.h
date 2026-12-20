@@ -26,6 +26,9 @@ struct shell_line_editor {
 bool shell_line_editor_initialize(
 		struct shell_line_editor* editor, const struct shell* shell, char* line, size_t capacity);
 
+/* Repaint the prompt and retained line after exclusive TTY access. */
+bool shell_line_editor_resume(struct shell_line_editor* editor);
+
 /* Release temporary rendering storage retained by an editor. */
 void shell_line_editor_destroy(struct shell_line_editor* editor);
 
