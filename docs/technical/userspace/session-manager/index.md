@@ -1,6 +1,6 @@
 # Session Manager
 
-`session_manager.elf` provides sessions for one environment. Its protocol is in `userspace/include/protocol/session_manager.h`, and its client helpers are in `userspace/programs/session_manager/include/runtime/session_manager.h`. Init starts and supervises the host instance after the persistent root and complete identity catalogue are ready. The interactive shell still starts independently, login and terminal authentication frontends have not yet been implemented.
+`session_manager.elf` provides sessions for one environment. Its protocol is in `userspace/include/protocol/session_manager.h`, and its client helpers are in `userspace/programs/session_manager/include/runtime/session_manager.h`. Init starts and supervises the host instance after the persistent root and complete identity catalogue are ready. The interactive shell still starts independently. A terminal login frontend is available to trusted launchers.
 
 ## Bootstrap contract
 
@@ -45,6 +45,14 @@ The frontend is a capability provider trusted by the opener. It must accept the 
 For OPEN, `session_open()` delegates a `CAP_CALL` frontend proof directly to the manager and retracts it on failure. The manager holds that frontend for the life of the resulting session. For AUTHENTICATE, the trusted Identity Manager supplies the target UID and the original requester's PID. The Session Manager verifies that the capability caller is the provisioned Identity Manager, finds the supplied PID in the process subtree of an active session and asks that session's frontend. It does not create a session, change the requester's context or call back into the Identity Manager on this path. Requests for PIDs outside every session are denied. Membership searches are bounded to 4096 processes per session, so a larger or changing process list can cause a denial. The manager rechecks the session before completing authentication. As with other capability calls, an external revocation can race an already-admitted reply.
 
 OPEN and AUTHENTICATE run on at most four workers, including the potentially blocking frontend and password calculation. Saturated requests return `UNAVAILABLE`. A separate single worker retries failed teardown. A frontend that never replies can occupy an authentication worker until it replies or the process exits, so frontends must implement their own cancellation and availability policy.
+
+## Terminal login
+
+A trusted launcher supplies `login.elf` with the Session Manager PID, a manager capability restricted to OPEN, a TTY owner capability, an Identity Manager lookup capability and a TTY controller stream. The login process resolves the entered name to a UID and opens a session with its own frontend. A separate frontend thread handles both the initial password request and subsequent elevation requests, accepting calls only from the provisioned Session Manager PID.
+
+For each prompt, login acquires an exclusive TTY lease, flushes queued input and configures noncanonical input. Usernames are echoed; passwords are not. The password prompt does not reveal the target UID. Unknown users and accounts without credentials receive the same prompt and a generic failure after entering a password. Terminal signals are disabled during entry, and temporary password buffers are cleared after use. Ending the lease restores the previous terminal attributes and discards input crossing the transition. The shell waits for the TTY to become available and redraws a partially entered command after a prompt.
+
+The shell runs with the session's context and process domain; login remains outside that domain. When the shell exits, login closes the session. If login dies, the Session Manager detects the lost frontend and terminates the session domain. The default user has no path to the input group, so its session cannot elevate to raw input. Accounts explicitly granted input-group access, including root under the boot policy, remain trusted with raw input.
 
 ## Credential catalogue
 
