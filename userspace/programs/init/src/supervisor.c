@@ -9,6 +9,7 @@
 #include <protocol/device_manager_control.h>
 #include <protocol/filesystem.h>
 #include <protocol/loader.h>
+#include <protocol/login.h>
 #include <protocol/text_input.h>
 #include <protocol/tty_session.h>
 #include <protocol/vfs.h>
@@ -400,6 +401,42 @@ static bool use_terminal_output(const struct init_state* init) {
 		return false;
 	}
 	return true;
+}
+
+static bool launch_login(const struct init_state* init, cap_id_t* out_process_cap) {
+	const struct registry_protocol_query query = {
+		.namespace_path = TTY_SESSION_NAMESPACE,
+		.protocol = TTY_SESSION_PROTOCOL_NAME,
+		.major = TTY_SESSION_PROTOCOL_VERSION_MAJOR,
+		.minor = TTY_SESSION_PROTOCOL_VERSION_MINOR,
+	};
+	if (init->session_manager_cap == CAP_ID_INVALID || init->session_manager_pid == PROCESS_PID_INVALID ||
+			init->identity_public_cap == CAP_ID_INVALID)
+		return false;
+
+	cap_id_t owner = CAP_ID_INVALID;
+	struct registry_call_result grant = registry_grant(
+			supervisor_pid, &query, TTY_SESSION_SERVICE_NAME, TTY_SESSION_OWNER_RIGHTS | CAP_DELEGATE, &owner);
+	if (grant.transport_status != SYSCALL_STATUS_OK || grant.status != REGISTRY_STATUS_OK) return false;
+
+	char manager_pid[32];
+	bool launched = false;
+	if (snprintf(manager_pid, sizeof(manager_pid), "%llu", (unsigned long long)init->session_manager_pid) > 0) {
+		const char* arguments[] = {manager_pid};
+		const struct program_capability_argument caps[LOGIN_STARTUP_CAPABILITY_COUNT] = {
+			[LOGIN_STARTUP_SESSION_MANAGER] =
+					{.capability = init->session_manager_cap, .rights = LOGIN_SESSION_MANAGER_RIGHTS},
+			[LOGIN_STARTUP_TTY_OWNER] = {.capability = owner, .rights = TTY_SESSION_OWNER_RIGHTS},
+			[LOGIN_STARTUP_IDENTITY_MANAGER] = {
+				.capability = init->identity_public_cap, .rights = LOGIN_IDENTITY_RIGHTS
+			},
+		};
+		launched = installed_launch_interactive(
+				init, "login.elf", "login", 1u, arguments, LOGIN_STARTUP_CAPABILITY_COUNT, caps, out_process_cap);
+	}
+
+	if (cap_drop(owner) != SYSCALL_STATUS_OK) return false;
+	return launched;
 }
 
 static bool use_tty_output(process_id_t terminal_pid) {
@@ -839,7 +876,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 		[SUPERVISED_IDENTITY_MANAGER] = {.description = "identity manager"},
 		[SUPERVISED_SESSION_MANAGER] = {.description = "session manager"},
 		[SUPERVISED_TIME] = {.description = "time"},
-		[SUPERVISED_SHELL] = {.description = "shell"},
+		[SUPERVISED_LOGIN] = {.description = "login"},
 	};
 	static const struct registry_service_selector vfs_selector = {
 		.namespace_path = VFS_NAMESPACE,
@@ -901,7 +938,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 	bool text_input_started = false;
 	bool tty_session_started = false;
 	bool tty_session_ready = false;
-	bool shell_started = false;
+	bool login_started = false;
 	bool loader_started = false;
 	bool registry_restart_pending = false;
 	bool registry_watches_ready = false;
@@ -1350,27 +1387,27 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				continue;
 			}
 		}
-		if (driver_catalog_updated && terminal_ready && tty_session_ready && text_input_started && !shell_started) {
+		if (driver_catalog_updated && terminal_ready && tty_session_ready && text_input_started && !login_started) {
 			if (!terminal_available) {
-				processes[SUPERVISED_SHELL].state = SUPERVISED_PROCESS_DISABLED;
-				shell_started = true;
+				processes[SUPERVISED_LOGIN].state = SUPERVISED_PROCESS_DISABLED;
+				login_started = true;
 				continue;
 			}
-			if (processes[SUPERVISED_SHELL].state == SUPERVISED_PROCESS_STOPPED &&
+			if (processes[SUPERVISED_SESSION_MANAGER].state == SUPERVISED_PROCESS_RUNNING &&
+					processes[SUPERVISED_LOGIN].state == SUPERVISED_PROCESS_STOPPED &&
 					service_available_in_context(init->input_context_cap, &text_input_selector) &&
 					service_available(&tty_session_selector)) {
 				cap_id_t process_cap = CAP_ID_INVALID;
-				process_begin_launch(&processes[SUPERVISED_SHELL]);
-				bool launched =
-						installed_launch_interactive(init, "shell.elf", "shell", 0u, NULL, 0u, NULL, &process_cap);
-				if (!process_finish_launch(&processes[SUPERVISED_SHELL],
-							SUPERVISED_SHELL,
+				process_begin_launch(&processes[SUPERVISED_LOGIN]);
+				bool launched = launch_login(init, &process_cap);
+				if (!process_finish_launch(&processes[SUPERVISED_LOGIN],
+							SUPERVISED_LOGIN,
 							self.self_cap,
 							supervisor_control,
 							launched,
 							process_cap))
 					return 1;
-				shell_started = processes[SUPERVISED_SHELL].state == SUPERVISED_PROCESS_RUNNING;
+				login_started = processes[SUPERVISED_LOGIN].state == SUPERVISED_PROCESS_RUNNING;
 				continue;
 			}
 		}
@@ -1447,6 +1484,8 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 					(unsigned)event.wait_status,
 					(unsigned long long)event.exit_code);
 			process_record_runtime(process);
+			if (event.process == SUPERVISED_LOGIN && event.exit_code == PROCESS_EXIT_SUCCESS)
+				process->restart.restart_count = 0u;
 			process->process_cap = CAP_ID_INVALID;
 			if (event.process == SUPERVISED_SESSION_MANAGER ||
 					(supervisor_dependent_mask(event.process) & (1ull << SUPERVISED_SESSION_MANAGER)) != 0u) {
@@ -1490,7 +1529,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				keyboard_controller_started = false;
 				text_input_started = false;
 				device_manager_started = false;
-				shell_started = false;
+				login_started = false;
 				configured_mounts_ready = false;
 				driver_catalog_updated = false;
 				memset(configured_mounts, 0, sizeof(configured_mounts));
@@ -1562,8 +1601,8 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				break;
 			case SUPERVISED_SESSION_MANAGER:
 				break;
-			case SUPERVISED_SHELL:
-				shell_started = false;
+			case SUPERVISED_LOGIN:
+				login_started = false;
 				break;
 			case SUPERVISED_TIME:
 				break;

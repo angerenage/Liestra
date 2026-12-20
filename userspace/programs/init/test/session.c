@@ -128,7 +128,9 @@ Test(init_session, creates_and_cleans_one_generation_in_order) {
 	grants[MANAGER_CAP] = true;
 	struct signal_message message = ready_message();
 	cr_assert_eq(accept_ready(&init, &message), SYSCALL_STATUS_OK);
+	cr_assert_eq(init.session_manager_pid, MANAGER_PID);
 	cr_assert_eq(init_session_cleanup(&init), SYSCALL_STATUS_OK);
+	cr_assert_eq(init.session_manager_pid, PROCESS_PID_INVALID);
 	cr_assert_eq(call_count, 4u);
 	cr_assert_eq(calls[0], OP_REVOKE_MANAGER);
 	cr_assert_eq(calls[1], OP_CLEAR_AUTH);

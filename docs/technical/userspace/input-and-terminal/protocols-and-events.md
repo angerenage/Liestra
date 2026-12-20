@@ -18,7 +18,7 @@ Init creates an input context and associates it with the `input` identity group.
 
 Init creates the context because the framebuffer terminal starts before the installed input manager and needs the context for its input workers. The Identity Manager becomes available later in startup, when init binds the context to the group.
 
-The boot policy permits the initial `root` context to elevate to `input`. The current interactive shell shares that root context, so programs it launches can also elevate and access raw input. The shell is trusted until a later login stage gives it a separate session context.
+The boot policy permits the initial `root` context to elevate to `input`. Interactive shells run in separate UID-associated session contexts. The default `liestra` user has no path to the input group; root and other identities explicitly granted that access remain trusted with raw input.
 
 ## Logical input devices
 

@@ -48,7 +48,7 @@ The main loop starts the context manager after the registry, then creates the in
 10. Ask the device manager to replace the boot driver catalog with `/etc/drivers.yaml`.
 11. Start the installed input stack.
 12. Start the installed TTY session when a terminal exists, switch the shared output Stream to the TTY, and drain earlier direct terminal writes.
-13. Start the shell after text-input and TTY-session services are available, it does not depend on the Session Manager.
+13. Start the login frontend once the Session Manager, text input and TTY session are ready. Login starts the shell inside the authenticated session.
 
 The source order is not the dependency order by itself. Guards such as `driver_catalog_updated`, service availability, and per-process state defer later branches until prerequisites are true.
 
@@ -63,11 +63,11 @@ A successful process launch means only that its main thread started and a monito
 - Session Manager startup requires an authenticated ready Signal with the expected environment and full manager grant, followed by successful authenticator installation
 - configured filesystem services can remain absent while init waits
 
-Init does not require explicit readiness from input manager, keyboard controller, or shell. Their process state and downstream service checks provide the current ordering.
+Init does not require explicit readiness from input manager, keyboard controller, or login. Their process state and downstream service checks provide the current ordering.
 
 ## Exit and restart
 
-Every completed process wait, including exit code zero, schedules a restart. The delay starts at 250 ms, doubles through 500 ms, 1 second, 2 seconds, and reaches a 4 second cap. An interrupted delay restarts the full wait rather than launching immediately. Eight consecutive restart attempts are allowed for most services, exceeding that limit terminates supervision with an error. Session Manager retries continue at the capped delay so that its failure does not stop the interactive shell.
+Every completed process wait, including exit code zero, schedules a restart. The delay starts at 250 ms, doubles through 500 ms, 1 second, 2 seconds, and reaches a 4 second cap. An interrupted delay restarts the full wait rather than launching immediately. Eight consecutive restart attempts are allowed for most services, exceeding that limit terminates supervision with an error. Session Manager retries continue at the capped delay. A successful login exit resets its restart history before the next login is started.
 
 A process that remains running for at least 30 seconds is considered stable. Its next completed wait resets the consecutive restart history before scheduling the replacement. Short runs and failed launches retain the existing history, so crash loops continue through the backoff sequence.
 
@@ -78,14 +78,14 @@ An exit clears subsystem-specific readiness:
 - VFS loss resets root and configured mount progress plus driver-catalog activation
 - bootfs loss clears its mounted state
 - terminal loss returns init output to serial, revokes its capability branch, and clears terminal readiness
-- loader, input, TTY, text-input, device-manager, and shell exits clear their own started flags, TTY loss routes shared output back through the terminal while it is available
+- loader, input, TTY, text-input, device-manager, and login exits clear their own started flags, TTY loss routes shared output back through the terminal while it is available
 - device-manager loss also clears driver-catalog activation
 
-The dependency policy also selects running transitive dependents for termination. Terminal loss stops the TTY session and shell. Input-manager, keyboard-controller, or text-input loss stops the downstream input chain and shell. Identity-manager loss stops the device manager, the installed input chain and shell. Device-manager loss stops the installed input chain and shell. VFS loss stops bootfs, the device manager, installed input chain, and shell, while the loader remains alive because it does not require the running VFS service after startup. Registry loss selects every other running entry because all service discovery state belongs to the failed process.
+The dependency policy also selects running transitive dependents for termination. Terminal loss stops the TTY session and login. Input-manager, keyboard-controller, or text-input loss stops the downstream input chain and login. Identity-manager loss stops the device manager, the installed input chain, Session Manager and login. Device-manager loss stops the installed input chain, Session Manager and login. VFS loss stops bootfs, the device manager, installed input chain, Session Manager and login, while the loader remains alive because it does not require the running VFS service after startup. Session Manager loss stops login. Registry loss selects every other running entry because all service discovery state belongs to the failed process.
 
 For each Session Manager generation, init retains a revocable environment branch and a dedicated child domain of the host environment domain. On a startup failure, manager exit, dependency loss or configured mount change, init invalidates the authenticator, revokes the environment branch and requests termination of that domain before starting another generation. A failed cleanup retains the necessary capabilities and prevents restart. The manager's process domain termination request is asynchronous.
 
-Each terminated dependent reports through its existing monitor and enters the normal bounded restart policy. Launch guards require provider readiness again, including explicit terminal, TTY-session, and text-input readiness for the shell, so a completed backoff cannot bypass dependency recovery.
+Each terminated dependent reports through its existing monitor and enters the normal bounded restart policy. Launch guards require provider readiness again, including Session Manager, terminal, TTY-session, and text-input readiness for login, so a completed backoff cannot bypass dependency recovery. Login closes the session after the shell exits; a lost login frontend is detected by the Session Manager, which terminates the session domain.
 
 If init cannot create a worker, receive or reply on its control channel, wait on activity, or complete a required setup action, `supervisor_run()` returns failure. There is no outer supervisor that restarts init. Kernel guardian records terminate its supervised children when init itself is destroyed, so they cannot continue without restart coordination.
 

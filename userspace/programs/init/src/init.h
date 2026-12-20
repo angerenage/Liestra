@@ -32,6 +32,7 @@ struct init_state {
 	cap_id_t session_environment_domain_cap;
 	cap_id_t session_domain_cap;
 	cap_id_t session_manager_cap;
+	process_id_t session_manager_pid;
 	bool session_authenticator_installed;
 	uint32_t argc;
 	const char* argv_data;

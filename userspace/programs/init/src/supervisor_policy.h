@@ -24,7 +24,7 @@ enum supervised_process_id {
 	SUPERVISED_IDENTITY_MANAGER,
 	SUPERVISED_SESSION_MANAGER,
 	SUPERVISED_TIME,
-	SUPERVISED_SHELL,
+	SUPERVISED_LOGIN,
 	SUPERVISED_PROCESS_COUNT,
 };
 
@@ -42,7 +42,7 @@ void supervisor_restart_stopped(struct supervisor_restart_policy* policy, uint64
 /* Consume one restart attempt and return its capped backoff delay. */
 bool supervisor_restart_next(struct supervisor_restart_policy* policy, size_t* out_delay_ms);
 
-/* Session Manager failures keep retrying at the capped delay so the shell remains available. */
+/* Session Manager failures keep retrying at the capped delay. */
 bool supervisor_service_restart_next(
 		enum supervised_process_id id, struct supervisor_restart_policy* policy, size_t* out_delay_ms);
 

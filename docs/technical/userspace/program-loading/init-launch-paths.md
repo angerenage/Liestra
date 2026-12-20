@@ -54,9 +54,11 @@ Bootstrap and installed helpers provide three variants:
 
 - no standard input for background services
 - terminal input for the TTY-session process
-- TTY-session input and delegatable output for the interactive shell
+- TTY-session input and delegatable output for the login frontend
 
 Bootstrap output is delegated directly to the target PID. Installed launch passes source grants to `program_run()`, which delegates them to the prepared process. Stdout and stderr refer to the same source Stream but become separate child grants in the installed path.
+
+Init launches login with restricted Session Manager OPEN, TTY owner and Identity Manager lookup capabilities. Login opens an authenticated session and launches the shell through the userspace loader with that session's context and process domain. Login remains outside the session domain and closes the session when the shell exits.
 
 ## Device-manager launch
 

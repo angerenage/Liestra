@@ -1,6 +1,6 @@
 # Session Manager
 
-`session_manager.elf` provides sessions for one environment. Its protocol is in `userspace/include/protocol/session_manager.h`, and its client helpers are in `userspace/programs/session_manager/include/runtime/session_manager.h`. Init starts and supervises the host instance after the persistent root and complete identity catalogue are ready. The interactive shell still starts independently. A terminal login frontend is available to trusted launchers.
+`session_manager.elf` provides sessions for one environment. Its protocol is in `userspace/include/protocol/session_manager.h`, and its client helpers are in `userspace/programs/session_manager/include/runtime/session_manager.h`. Init starts and supervises the host instance after the persistent root and complete identity catalogue are ready. It then starts the terminal login frontend, which opens a session before launching the interactive shell.
 
 ## Bootstrap contract
 
@@ -48,11 +48,11 @@ OPEN and AUTHENTICATE run on at most four workers, including the potentially blo
 
 ## Terminal login
 
-A trusted launcher supplies `login.elf` with the Session Manager PID, a manager capability restricted to OPEN, a TTY owner capability, an Identity Manager lookup capability and a TTY controller stream. The login process resolves the entered name to a UID and opens a session with its own frontend. A separate frontend thread handles both the initial password request and subsequent elevation requests, accepting calls only from the provisioned Session Manager PID.
+Init supplies `login.elf` with the Session Manager PID, a manager capability restricted to OPEN, a TTY owner capability, an Identity Manager lookup capability and a TTY controller stream. The login process resolves the entered name to a UID and opens a session with its own frontend. A separate frontend thread handles both the initial password request and subsequent elevation requests, accepting calls only from the provisioned Session Manager PID.
 
 For each prompt, login acquires an exclusive TTY lease, flushes queued input and configures noncanonical input. Usernames are echoed; passwords are not. The password prompt does not reveal the target UID. Unknown users and accounts without credentials receive the same prompt and a generic failure after entering a password. Terminal signals are disabled during entry, and temporary password buffers are cleared after use. Ending the lease restores the previous terminal attributes and discards input crossing the transition. The shell waits for the TTY to become available and redraws a partially entered command after a prompt.
 
-The shell runs with the session's context and process domain; login remains outside that domain. When the shell exits, login closes the session. If login dies, the Session Manager detects the lost frontend and terminates the session domain. The default user has no path to the input group, so its session cannot elevate to raw input. Accounts explicitly granted input-group access, including root under the boot policy, remain trusted with raw input.
+The shell runs with the session's context and process domain; login remains outside that domain. When the shell exits, login closes the session and init starts a new login. If login dies, the Session Manager detects the lost frontend and terminates the session domain. The default user has no path to the input group, so its session cannot elevate to raw input. Accounts explicitly granted input-group access, including root under the boot policy, remain trusted with raw input.
 
 ## Credential catalogue
 

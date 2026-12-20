@@ -8,7 +8,7 @@ Init launches the TTY with a privileged terminal capability and waits for `io/tt
 
 Read, write, and attribute operations use the TTY capability. A controller selects the foreground process and manages terminal selection and clipboard contents. Terminal dimensions, cursor, selection, and clipboard queries are forwarded through the TTY. The framebuffer terminal is not advertised in the registry; init passes its private capability to the TTY. Upstream input services are published in the input context, which init provides to the trusted input pipeline.
 
-The current root shell can elevate to the input context under the boot policy. Its programs are therefore trusted with raw input even during an exclusive TTY lease. A later login stage will give interactive sessions their own contexts.
+Login opens each interactive session with its own UID-associated context. The default `liestra` user has no path to the input group and cannot elevate to raw input. The root identity and any other identity explicitly granted access to that group remain trusted with raw input even during an exclusive TTY lease.
 
 With no selected foreground process, reads require a controller grant. When a foreground PID is selected, reads must come from that PID. Writes and attribute changes are available to ordinary clients unless an exclusive lease is active.
 
@@ -47,6 +47,6 @@ Releasing the lease, dropping its last grant, or terminating the owner restores 
 
 Init routes service output through an output Stream that switches to the TTY when it is ready. It drains writes to the former direct terminal destination before marking the TTY ready. During exclusive access, ordinary service output is rejected rather than sent around the TTY. Terminal and TTY diagnostics use the serial fallback to avoid calling themselves recursively.
 
-This native interface implements a useful termios-inspired subset. POSIX compatibility, terminal job-control signals beyond interrupt, login, and multiple TTYs are outside the current implementation.
+This native interface implements a useful termios-inspired subset. POSIX compatibility, terminal job-control signals beyond interrupt, and multiple TTYs are outside the current implementation.
 
 Continue with [concurrency and failure handling](concurrency-failures-and-tests.md) or return to the [chapter index](index.md).

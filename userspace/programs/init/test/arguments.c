@@ -78,7 +78,7 @@ Test(init_supervisor, only_a_stable_run_resets_restart_history) {
 }
 
 Test(init_supervisor, dependency_loss_selects_transitive_running_dependents) {
-	const uint64_t shell = 1ull << SUPERVISED_SHELL;
+	const uint64_t login = 1ull << SUPERVISED_LOGIN;
 	const uint64_t text_input = 1ull << SUPERVISED_TEXT_INPUT;
 	const uint64_t keyboard = 1ull << SUPERVISED_KEYBOARD_CONTROLLER;
 	const uint64_t input_manager = 1ull << SUPERVISED_INPUT_MANAGER;
@@ -88,23 +88,23 @@ Test(init_supervisor, dependency_loss_selects_transitive_running_dependents) {
 	const uint64_t context_dependents = ((1ull << SUPERVISED_PROCESS_COUNT) - 1u) &
 	                                    ~((1ull << SUPERVISED_REGISTRY) | (1ull << SUPERVISED_CONTEXT_MANAGER));
 
-	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_TERMINAL), (1ull << SUPERVISED_TTY_SESSION) | shell);
-	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_TTY_SESSION), shell);
-	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_INPUT_MANAGER), keyboard | text_input | shell);
-	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_KEYBOARD_CONTROLLER), text_input | shell);
-	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_TEXT_INPUT), shell);
+	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_TERMINAL), (1ull << SUPERVISED_TTY_SESSION) | login);
+	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_TTY_SESSION), login);
+	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_INPUT_MANAGER), keyboard | text_input | login);
+	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_KEYBOARD_CONTROLLER), text_input | login);
+	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_TEXT_INPUT), login);
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_DEVICE_MANAGER),
-			input_manager | keyboard | text_input | session_manager | shell);
+			input_manager | keyboard | text_input | session_manager | login);
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_CONTEXT_MANAGER), context_dependents);
 	cr_assert((supervisor_dependent_mask(SUPERVISED_VFS) &
-					  ((1ull << SUPERVISED_BOOTFS) | device_manager | identity_manager | shell)) ==
-			  ((1ull << SUPERVISED_BOOTFS) | device_manager | identity_manager | shell));
+					  ((1ull << SUPERVISED_BOOTFS) | device_manager | identity_manager | login)) ==
+			  ((1ull << SUPERVISED_BOOTFS) | device_manager | identity_manager | login));
 	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_IDENTITY_MANAGER),
-			device_manager | input_manager | keyboard | text_input | session_manager | shell);
-	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_LOADER), session_manager);
-	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_BOOTFS), session_manager);
-	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_SESSION_MANAGER), 0u);
-	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_SHELL), 0u);
+			device_manager | input_manager | keyboard | text_input | session_manager | login);
+	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_LOADER), session_manager | login);
+	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_BOOTFS), session_manager | login);
+	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_SESSION_MANAGER), login);
+	cr_assert_eq(supervisor_dependent_mask(SUPERVISED_LOGIN), 0u);
 	cr_assert_eq(__builtin_popcountll(supervisor_dependent_mask(SUPERVISED_REGISTRY)), SUPERVISED_PROCESS_COUNT - 1u);
 }
 

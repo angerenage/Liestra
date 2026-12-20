@@ -80,6 +80,7 @@ syscall_status_t init_session_accept_ready(struct init_state* init, cap_id_t sel
 			process_validate_capability(self, message->payload.args[0], SESSION_MANAGER_FULL_RIGHTS, &valid);
 	if (status != SYSCALL_STATUS_OK || !valid) return SYSCALL_STATUS_DENIED;
 	init->session_manager_cap = message->payload.args[0];
+	init->session_manager_pid = child;
 
 	init->session_authenticator_installed = true;
 	cap_id_t delegated = CAP_ID_INVALID;
@@ -90,6 +91,7 @@ syscall_status_t init_session_cleanup(struct init_state* init) {
 	if (init == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
 
 	bool complete = revoke_owned(&init->session_manager_cap);
+	if (init->session_manager_cap == CAP_ID_INVALID) init->session_manager_pid = PROCESS_PID_INVALID;
 	if (!clear_authenticator(init)) complete = false;
 	if (!revoke_owned(&init->session_environment_cap)) complete = false;
 	if (!terminate_sessions_domain(&init->session_domain_cap)) complete = false;
