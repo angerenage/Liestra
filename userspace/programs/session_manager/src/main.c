@@ -121,7 +121,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 				bootstrap,
 				&manager_grant) != SYSCALL_STATUS_OK)
 		goto done;
-	if (!advertise(&manager)) goto done;
+	if (session_manager_start_monitor(&manager) != SYSCALL_STATUS_OK || !advertise(&manager)) goto done;
 
 	struct signal_send_response response;
 	if (signal_send(ready, manager_grant, environment_info.id, 0u, 0u, SIGNAL_SEND_FLAG_NONE, &response) !=

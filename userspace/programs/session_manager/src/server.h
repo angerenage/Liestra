@@ -62,5 +62,11 @@ void session_manager_dispatch(struct session_manager* manager, const struct cap_
 /* Handle a capability lifecycle event and collect revoked sessions. */
 void session_manager_handle_event(struct session_manager* manager, const struct channel_event* event);
 
+/* Start the bounded liveness monitor for session frontends. */
+syscall_status_t session_manager_start_monitor(struct session_manager* manager);
+
+/* Collect sessions whose authorization or frontend has been revoked. */
+void session_manager_poll(struct session_manager* manager);
+
 /* Stop admission and begin tearing down sessions, including with workers in flight. */
 void session_manager_destroy(struct session_manager* manager);

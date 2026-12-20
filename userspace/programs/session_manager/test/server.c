@@ -323,6 +323,12 @@ syscall_status_t channel_reply(cap_call_id_t call, const void* data, size_t size
 	return reject_reply && size != 0u ? SYSCALL_STATUS_UNAVAILABLE : SYSCALL_STATUS_OK;
 }
 
+syscall_status_t process_kill(cap_id_t cap, uintptr_t code) {
+	(void)cap;
+	(void)code;
+	return SYSCALL_STATUS_OK;
+}
+
 syscall_status_t process_spawn_detached_thread(
 		cap_id_t self, uintptr_t entry, const void* arg, size_t size, const char* name, size_t length) {
 	(void)size;
@@ -779,4 +785,42 @@ Test(session_server, frontend_remains_claimed_while_cleanup_is_running) {
 	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
 	cr_assert_eq(manager.session_count, 0u);
 	cr_assert_not(grant_live(frontend));
+}
+
+Test(session_server, frontend_death_closes_its_session) {
+	setup();
+	struct session_open_response created = open_session();
+	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
+	cr_assert_eq(manager.session_count, 1u);
+
+	revoke_tree(frontend);
+	session_manager_poll(&manager);
+	cr_assert_eq(manager.session_count, 0u);
+	cr_assert_eq(terminations, 1u);
+	cr_assert_not(binding_exists());
+	cr_assert_not(grant_live(created.session));
+	cr_assert_not(grant_live(created.context));
+	cr_assert_not(grant_live(created.domain));
+}
+
+Test(session_server, frontend_liveness_query_failure_does_not_close_a_session) {
+	setup();
+	(void)open_session();
+	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
+	validity_error_cap = frontend;
+	session_manager_poll(&manager);
+	cr_assert_eq(manager.session_count, 1u);
+	cr_assert_eq(terminations, 0u);
+	validity_error_cap = CAP_ID_INVALID;
+	struct session_request_header close = {.op = SESSION_OP_CLOSE};
+	invoke(client_session, OPENER_PID, &close, sizeof(close), 0u);
+	cr_assert_eq(response_status, SYSCALL_STATUS_OK);
+}
+
+Test(session_server, frontend_monitor_start_failure_is_reported) {
+	setup();
+	defer_worker = true;
+	cr_assert_eq(session_manager_start_monitor(&manager), SYSCALL_STATUS_OK);
+	fail_spawn_once = true;
+	cr_assert_eq(session_manager_start_monitor(&manager), SYSCALL_STATUS_FAILED);
 }

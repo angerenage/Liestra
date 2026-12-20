@@ -304,13 +304,44 @@ static void collect_revoked_sessions(struct session_manager* manager) {
 	for (;;) {
 		state_lock(manager);
 		struct session_record* record = manager->sessions;
-		while (record != NULL && !capability_gone(record->guard)) record = record->next;
+		while (record != NULL && !capability_gone(record->guard) && !capability_gone(record->frontend))
+			record = record->next;
 		if (record != NULL) record = detach_session(manager, record->info.id);
 		state_unlock(manager);
 
 		if (record == NULL) return;
 		(void)cleanup_record(manager, record);
 	}
+}
+
+void session_manager_poll(struct session_manager* manager) {
+	if (manager == NULL) return;
+	retry_cleanup(manager);
+	collect_revoked_sessions(manager);
+	schedule_cleanup(manager);
+}
+
+static void monitor_frontends(struct session_manager* const* argument) {
+	struct session_manager* manager = *argument;
+	for (;;) {
+		syscall_status_t status = sleep_ms(SESSION_CLEANUP_RETRY_MS);
+		if (status == SYSCALL_STATUS_INTERRUPTED) continue;
+		if (status != SYSCALL_STATUS_OK) {
+			(void)process_kill(manager->self, PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);
+			thread_exit(1u);
+		}
+		state_lock(manager);
+		bool stopping = manager->shutting_down;
+		state_unlock(manager);
+		if (stopping) thread_exit(0u);
+		session_manager_poll(manager);
+	}
+}
+
+syscall_status_t session_manager_start_monitor(struct session_manager* manager) {
+	if (manager == NULL || manager->self == CAP_ID_INVALID) return SYSCALL_STATUS_BAD_ARGUMENT;
+	return process_spawn_detached_thread(
+			manager->self, (uintptr_t)monitor_frontends, &manager, sizeof(manager), NULL, 0u);
 }
 
 static bool domain_contains_caller(cap_id_t domain, process_id_t caller) {
@@ -417,7 +448,8 @@ static syscall_status_t publish_session(struct session_manager* manager, struct 
 
 	status = cap_delegate(record->domain_anchor, caller, SESSION_DOMAIN_RIGHTS, &response->domain);
 	if (status != SYSCALL_STATUS_OK) return status;
-	if (!capability_live(record->guard) || !capability_live(record->context) || !capability_live(record->domain))
+	if (!capability_live(record->guard) || !capability_live(record->context) || !capability_live(record->domain) ||
+			!capability_live(record->frontend))
 		return SYSCALL_STATUS_DENIED;
 
 	status = cap_drop(record->authorization);
@@ -429,7 +461,7 @@ static syscall_status_t publish_session(struct session_manager* manager, struct 
 static syscall_status_t commit_session(struct session_manager* manager, struct session_record* record,
 		cap_call_id_t call, const struct session_open_response* response, bool* replied) {
 	state_lock(manager);
-	if (manager->shutting_down || !capability_live(record->guard)) {
+	if (manager->shutting_down || !capability_live(record->guard) || !capability_live(record->frontend)) {
 		state_unlock(manager);
 		return SYSCALL_STATUS_DENIED;
 	}
@@ -495,7 +527,7 @@ static void authenticate(const struct session_worker_job* job) {
 	}
 
 	state_lock(manager);
-	bool active = !record->closing && capability_live(record->guard);
+	bool active = !record->closing && capability_live(record->guard) && capability_live(record->frontend);
 	state_unlock(manager);
 
 	syscall_status_t status = SYSCALL_STATUS_DENIED;
@@ -504,7 +536,8 @@ static void authenticate(const struct session_worker_job* job) {
 				manager->credentials, record->frontend, job->uid, job->caller, SESSION_FRONTEND_AUTHENTICATE);
 
 	state_lock(manager);
-	if (record->closing || !capability_live(record->guard)) status = SYSCALL_STATUS_DENIED;
+	if (record->closing || !capability_live(record->guard) || !capability_live(record->frontend))
+		status = SYSCALL_STATUS_DENIED;
 	(void)channel_reply(job->call, NULL, 0u, reply_status(status));
 	state_unlock(manager);
 	release_record(manager, record);
