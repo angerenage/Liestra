@@ -29,7 +29,7 @@ Control combinations become ordinary control bytes. The TTY line discipline inte
 
 `terminal_input_read()` services data immediately when the ring is nonempty. Otherwise it retains the call ID and requested size in a 64-entry pending-read queue. Publication waits on the capacity Signal until a complete byte batch fits, appends it, then replies to queued reads and consumes the returned bytes. Reads and discards notify blocked publication after releasing capacity.
 
-Terminal Stream reads require manage authority, which init grants to the TTY session. Ordinary terminal clients can query metadata and clipboard state and write output. Consumed and discarded terminal input bytes are cleared from the ring.
+Init grants terminal Stream authority to the TTY session. The terminal is not advertised in the registry. Ordinary clients use the TTY for metadata, clipboard, and Stream operations. Consumed and discarded terminal input bytes are cleared from the ring.
 
 `TERMINAL_OP_DISCARD_INPUT` empties the ring and replies unavailable to every pending read. The TTY session uses this boundary before changing foreground or exclusive ownership. The TTY also controls whether a text-composition preedit overlay is shown, so disabling echo hides it.
 

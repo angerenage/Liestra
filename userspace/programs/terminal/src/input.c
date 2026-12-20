@@ -10,7 +10,6 @@
 #include <base/process.h>
 
 #include <protocol/input_manager.h>
-#include <protocol/terminal.h>
 #include <protocol/text_input.h>
 #include <system/capability.h>
 #include <system/channel.h>
@@ -22,6 +21,8 @@
 #include <runtime/registry.h>
 #include <runtime/stream.h>
 #include <runtime/text_input.h>
+
+#include <terminal/protocol.h>
 
 #include "terminal.h"
 

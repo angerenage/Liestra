@@ -4,7 +4,7 @@
 
 ## Framebuffer and font lifetime
 
-Init launches the terminal with a framebuffer capability. `main()` queries the framebuffer format, maps it, validates the returned offset and size, then constructs `struct terminal`. The framebuffer capability is dropped after mapping. The Mapping capability remains owned by the process and is unmapped during normal cleanup.
+Init launches the terminal with a framebuffer capability and a ready Signal, passing its PID as an argument. `main()` queries the framebuffer format, maps it, validates the returned offset and size, then constructs `struct terminal`. The framebuffer capability is dropped after mapping. The Mapping capability remains owned by the process and is unmapped during normal cleanup.
 
 `terminal_create()` accepts only the RGB memory model and validates channel masks, pitch, dimensions, and byte sizes. It loads `/boot/CommitMono.otf` through the userspace file API, initializes FreeType at 18 pixels, and derives a fixed cell size from the `M` advance and face metrics. A framebuffer too small for one cell is rejected.
 
@@ -20,9 +20,9 @@ The framebuffer mapping, terminal object, font, cache, cells, history, and clipb
 
 ## Publication and rights
 
-`advertise_terminal()` queries its process identity, publishes object `1`, and releases the temporary self, address-space, and main-thread grants before returning. Ordinary registry clients receive call, read, write, and delegate rights. The registry retains the manage and delegation rights needed for init to grant `TERMINAL_TTY_RIGHTS` to the TTY session.
+After starting its input workers, the terminal publishes object `1` and directly delegates a revocable, delegatable grant to init. Its ready Signal carries that capability; init checks the sender, the exact rights, and the direct delegation before accepting it. The terminal is not advertised in the registry. Its private protocol and client headers live under `terminal/private/`. Init delegates only the required rights to the TTY and its output Stream. On startup failure or terminal loss, init revokes the grant and returns output to serial before restarting the terminal.
 
-Read and write are generic Stream operations. Reads require manage authority, while writes require write authority. The TTY holds both rights. Write calls `terminal_write()` and returns a successful short count when rendering fails after consuming a prefix. Failure with no progress returns failed.
+Read and write are generic Stream operations. Both require call and manage authority, plus read or write authority for the corresponding operation. The TTY holds those rights and mediates ordinary access. Write calls `terminal_write()` and returns a successful short count when rendering fails after consuming a prefix. Failure with no progress returns failed.
 
 Metadata and clipboard reads require read rights. Selection and clipboard mutation require write rights. Discarding buffered input requires manage rights.
 

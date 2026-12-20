@@ -28,26 +28,18 @@
  * Tab, LF, and CR are the only permitted control characters; NUL, other C0,
  * DEL, and C1 controls are rejected.
  *
- * Current specification version: 1.0-beta
+ * This interface is private to the terminal and its trusted consumers.
  */
 
 #include <stdint.h>
 
 #include <base/cap.h>
 
-/* Registry identity of the single framebuffer terminal. */
-#define TERMINAL_NAMESPACE "io"
-#define TERMINAL_PROTOCOL_NAME "terminal"
-#define TERMINAL_SERVICE_NAME "default"
-
-/* Maximum rights granted when the terminal service is acquired. */
-#define TERMINAL_CLIENT_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_READ | CAP_WRITE | CAP_DELEGATE))
-
 /* Rights retained by the TTY session to consume terminal input. */
 #define TERMINAL_INPUT_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_READ | CAP_MANAGE))
 
 /* Rights required by a process that only renders terminal output. */
-#define TERMINAL_OUTPUT_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_WRITE))
+#define TERMINAL_OUTPUT_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_WRITE | CAP_MANAGE))
 
 /* Rights retained by the TTY session for input routing and selection forwarding. */
 #define TERMINAL_TTY_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_READ | CAP_WRITE | CAP_MANAGE))

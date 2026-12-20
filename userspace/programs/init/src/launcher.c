@@ -15,7 +15,6 @@
 #include <protocol/filesystem.h>
 #include <protocol/identity_manager.h>
 #include <protocol/session_manager.h>
-#include <protocol/terminal.h>
 #include <protocol/tty_session.h>
 #include <protocol/vfs.h>
 #include <system/capability.h>
@@ -31,11 +30,12 @@
 #include <runtime/registry.h>
 #include <runtime/vfs.h>
 
+#include <terminal/startup.h>
+
 #include "identity.h"
 #include "session.h"
+#include "terminal.h"
 
-#define TERMINAL_PROTOCOL_VERSION_MAJOR 1u
-#define TERMINAL_PROTOCOL_VERSION_MINOR 0u
 #define TTY_SESSION_PROTOCOL_VERSION_MAJOR 1u
 #define TTY_SESSION_PROTOCOL_VERSION_MINOR 0u
 #define VFS_PROTOCOL_VERSION_MAJOR 1u
@@ -109,8 +109,8 @@ static syscall_status_t delegate_output_stream(
 	return cap_delegate(init->output_stream_cap, target, rights, out_capability);
 }
 
-static syscall_status_t install_input_stream(
-		process_id_t target, enum bootstrap_input_source source, bool delegatable, cap_id_t* out_capability) {
+static syscall_status_t install_input_stream(const struct init_state* init, process_id_t target,
+		enum bootstrap_input_source source, bool delegatable, cap_id_t* out_capability) {
 	struct registry_protocol_query query = {0};
 	const char* service;
 	cap_rights_t rights;
@@ -118,22 +118,17 @@ static syscall_status_t install_input_stream(
 	if (target == PROCESS_PID_INVALID || source == BOOTSTRAP_INPUT_NONE || out_capability == NULL)
 		return SYSCALL_STATUS_BAD_ARGUMENT;
 	if (source == BOOTSTRAP_INPUT_TERMINAL) {
-		(void)strlcpy(query.namespace_path, TERMINAL_NAMESPACE, sizeof(query.namespace_path));
-		(void)strlcpy(query.protocol, TERMINAL_PROTOCOL_NAME, sizeof(query.protocol));
-		query.major = TERMINAL_PROTOCOL_VERSION_MAJOR;
-		query.minor = TERMINAL_PROTOCOL_VERSION_MINOR;
-		service = TERMINAL_SERVICE_NAME;
-		rights = TERMINAL_TTY_RIGHTS;
+		if (init == NULL || init->terminal_cap == CAP_ID_INVALID) return SYSCALL_STATUS_UNAVAILABLE;
+		rights = TERMINAL_TTY_RIGHTS | (delegatable ? CAP_DELEGATE : 0u);
+		return cap_delegate(init->terminal_cap, target, rights, out_capability);
 	}
-	else if (source == BOOTSTRAP_INPUT_TTY_SESSION) {
-		(void)strlcpy(query.namespace_path, TTY_SESSION_NAMESPACE, sizeof(query.namespace_path));
-		(void)strlcpy(query.protocol, TTY_SESSION_PROTOCOL_NAME, sizeof(query.protocol));
-		query.major = TTY_SESSION_PROTOCOL_VERSION_MAJOR;
-		query.minor = TTY_SESSION_PROTOCOL_VERSION_MINOR;
-		service = TTY_SESSION_SERVICE_NAME;
-		rights = TTY_SESSION_CONTROL_RIGHTS;
-	}
-	else return SYSCALL_STATUS_BAD_ARGUMENT;
+	if (source != BOOTSTRAP_INPUT_TTY_SESSION) return SYSCALL_STATUS_BAD_ARGUMENT;
+	(void)strlcpy(query.namespace_path, TTY_SESSION_NAMESPACE, sizeof(query.namespace_path));
+	(void)strlcpy(query.protocol, TTY_SESSION_PROTOCOL_NAME, sizeof(query.protocol));
+	query.major = TTY_SESSION_PROTOCOL_VERSION_MAJOR;
+	query.minor = TTY_SESSION_PROTOCOL_VERSION_MINOR;
+	service = TTY_SESSION_SERVICE_NAME;
+	rights = TTY_SESSION_CONTROL_RIGHTS;
 	if (delegatable) rights |= CAP_DELEGATE;
 	*out_capability = CAP_ID_INVALID;
 	struct registry_call_result result = registry_grant(target, &query, service, rights, out_capability);
@@ -258,7 +253,7 @@ static bool bootstrap_launch_internal(const struct init_state* init, const char*
 		goto fail;
 	}
 	if (input_source != BOOTSTRAP_INPUT_NONE) {
-		status = install_input_stream(process_info.pid, input_source, false, &input_stream_cap);
+		status = install_input_stream(init, process_info.pid, input_source, false, &input_stream_cap);
 		if (status != SYSCALL_STATUS_OK) {
 			printf("init: input stream installation failed: %u\n", (unsigned)status);
 			goto fail;
@@ -641,7 +636,7 @@ static bool installed_launch_internal(const struct init_state* init, const char*
 		if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
 		if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
 		if (status != SYSCALL_STATUS_OK || init_pid == PROCESS_PID_INVALID) goto cleanup;
-		status = install_input_stream(init_pid, input_source, true, &input_cap);
+		status = install_input_stream(init, init_pid, input_source, true, &input_cap);
 		if (status != SYSCALL_STATUS_OK) {
 			printf("init: input stream acquisition for %s failed: %u\n", description, (unsigned)status);
 			goto cleanup;
@@ -726,6 +721,55 @@ static bool wait_ready(cap_id_t ready, process_id_t pid, struct signal_message* 
 		if (attempt == 200u || sleep_ms(50u) != SYSCALL_STATUS_OK) return false;
 	}
 	return false;
+}
+
+bool bootstrap_launch_terminal(struct init_state* init, cap_id_t framebuffer, cap_id_t* out_process_cap) {
+	struct self_info self = {0};
+	struct signal_message message;
+	process_id_t child = PROCESS_PID_INVALID;
+	cap_id_t ready = CAP_ID_INVALID;
+	char pid[32];
+	bool success = false;
+
+	if (init == NULL || framebuffer == CAP_ID_INVALID || out_process_cap == NULL ||
+			*out_process_cap != CAP_ID_INVALID || init->terminal_cap != CAP_ID_INVALID ||
+			init->terminal_pid != PROCESS_PID_INVALID)
+		return false;
+	if (process_self_info(&self) != SYSCALL_STATUS_OK || self.pid == PROCESS_PID_INVALID ||
+			self.self_cap == CAP_ID_INVALID || snprintf(pid, sizeof(pid), "%llu", (unsigned long long)self.pid) <= 0 ||
+			signal_create(&ready) != SYSCALL_STATUS_OK)
+		goto done;
+	const char* args[] = {pid};
+	const struct program_capability_argument caps[TERMINAL_STARTUP_CAPABILITY_COUNT] = {
+		[TERMINAL_STARTUP_FRAMEBUFFER] =
+				{.capability = framebuffer, .rights = CAP_CALL | CAP_READ | CAP_WRITE | CAP_MAP},
+		[TERMINAL_STARTUP_READY] = {.capability = ready, .rights = CAP_SIGNAL},
+	};
+	if (!bootstrap_launch_internal(init,
+				"terminal.elf",
+				"terminal",
+				1u,
+				args,
+				TERMINAL_STARTUP_CAPABILITY_COUNT,
+				caps,
+				BOOTSTRAP_INPUT_NONE,
+				false,
+				true,
+				&child,
+				out_process_cap))
+		goto done;
+	if (!wait_ready(ready, child, &message) ||
+			init_terminal_accept_ready(init, self.self_cap, child, &message) != SYSCALL_STATUS_OK)
+		goto done;
+	success = true;
+
+done:
+	if (ready != CAP_ID_INVALID) (void)signal_destroy(ready);
+	if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
+	if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
+	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
+	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
+	return success;
 }
 
 static bool wait_vfs_binding(

@@ -27,6 +27,9 @@ bool bootstrap_launch(const struct init_state* init, const char* module_name, co
 		const char* const argv[], size_t capability_count, const struct program_capability_argument capabilities[],
 		cap_id_t* out_process_cap);
 
+/* Launch the framebuffer terminal and receive its private capability. */
+bool bootstrap_launch_terminal(struct init_state* init, cap_id_t framebuffer, cap_id_t* out_process_cap);
+
 /* Launch the TTY session with the system terminal connected to standard input. */
 bool bootstrap_launch_terminal_session(const struct init_state* init, const char* module_name, const char* description,
 		size_t argc, const char* const argv[], size_t capability_count,

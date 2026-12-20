@@ -59,7 +59,7 @@ Event rings evict complete frames and report gaps. The TTY retains at most 4096 
 
 ## Test coverage
 
-The `tty_client`, `tty_discipline`, and `tty_server` hosted tests cover client request and response validation, canonical editing and EOF, configurable controls, noncanonical timing, exclusive access, process and lease loss, and failed replies. `init_output_stream` covers output routing and in-flight destination replacement.
+The `tty_client`, `tty_discipline`, and `tty_server` hosted tests cover client request and response validation, canonical editing and EOF, configurable controls, noncanonical timing, exclusive access, process and lease loss, and failed replies. `terminal_stream_access` checks rights at the terminal boundary. `terminal_bootstrap` and `init_terminal` cover the private ready handshake, failed publication, and revocation during cleanup. `init_output_stream` covers output routing and in-flight destination replacement.
 
 Capability, Signal, channel, process, registry, and userspace-loader tests cover underlying mechanisms. The complete input and terminal service chain also needs end-to-end coverage for history gaps, malformed providers, reconnects, foreground races, renderer rollback, and worker failure.
 

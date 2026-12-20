@@ -6,7 +6,7 @@
 
 #include <base/framebuffer.h>
 
-#include <protocol/terminal.h>
+#include <terminal/protocol.h>
 
 struct terminal;
 

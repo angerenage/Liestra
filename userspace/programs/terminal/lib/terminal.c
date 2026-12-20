@@ -5,7 +5,8 @@
 #include <string.h>
 
 #include <system/capability.h>
-#include <runtime/terminal.h>
+
+#include <terminal/client.h>
 
 syscall_status_t terminal_copy_selection(cap_id_t terminal_cap) {
 	const struct terminal_copy_selection_request request = {.header = {.op = TERMINAL_OP_COPY_SELECTION}};

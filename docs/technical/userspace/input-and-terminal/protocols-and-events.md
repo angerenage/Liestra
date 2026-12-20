@@ -10,10 +10,9 @@ The input chain uses versioned registry services and synchronous capability call
 | Input manager | `input/manager@1.0/default` | call, read, write |
 | Keyboard controller | `input/keyboard@1.0/default` | call, read |
 | Text input | `input/text@1.0/default` | call, read |
-| Terminal | `io/terminal@1.0/default` | call, read, write, delegate |
 | TTY session | `io/tty@1.0/default` | call, read, write |
 
-The table gives public registry grants. The exact constants are in `userspace/include/protocol/input.h` and the protocol headers under each service's `include/protocol/` directory. The registry can retain broader rights than it advertises. The terminal retains `CAP_MANAGE` for init to grant to the TTY session. The TTY retains controller and owner rights for trusted grants from init.
+The table gives public registry grants. The exact constants are in `userspace/include/protocol/input.h` and the protocol headers under each service's `include/protocol/` directory. The registry can retain broader rights than it advertises. The framebuffer terminal uses a private protocol and is not advertised in the registry. Init receives its capability directly and delegates the rights needed by the TTY. The TTY retains controller and owner rights for trusted grants from init.
 
 ## Logical input devices
 
@@ -53,6 +52,6 @@ This ordering prevents a lost wakeup when a Signal is already pending. It does n
 
 Unlike retained input histories, a Stream has shared read and write cursors for all grants to the same object. Reads may block by leaving the capability call pending. A successful empty response to a nonempty read means end of stream, not temporary unavailability.
 
-The terminal and TTY session implement readable and writable Stream operations. Terminal Stream reads require manage authority. TTY reads follow foreground and exclusive ownership, and TTY writes use the active output attributes. Standard I/O wrappers in `userspace/system/display.c` repeatedly issue writes until the complete caller buffer is accepted.
+The terminal and TTY session implement readable and writable Stream operations. Terminal Stream reads and writes require manage authority and the corresponding read or write right. TTY reads follow foreground and exclusive ownership, and TTY writes use the active output attributes. Standard I/O wrappers in `userspace/system/display.c` repeatedly issue writes until the complete caller buffer is accepted.
 
 Continue with [input manager aggregation](input-manager.md) or [terminal input conversion](terminal-input.md).

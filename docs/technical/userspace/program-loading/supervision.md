@@ -38,7 +38,7 @@ The main loop starts the context manager after the registry and waits for init's
 
 1. Start VFS from a boot module, retain its mount context, and verify that opening `/` returns a directory.
 2. Start bootfs with the kernel module provider and the VFS context. Discover its context-scoped service and mount it at `/`.
-3. Start the framebuffer terminal when available and switch init output after its service appears.
+3. Start the framebuffer terminal when available, validate its ready Signal and capability, and switch init output to it.
 4. Load `/boot/system.yaml` from bootfs.
 5. Start the userspace loader from a boot module and wait indirectly for its registry advertisement.
 6. Start the identity manager from a boot module, reload `/boot/boot_identities.yaml`, and bind the initial context to the root group.
@@ -58,7 +58,8 @@ A successful process launch means only that its main thread started and a monito
 
 - VFS must advertise and successfully open `/`
 - bootfs must advertise before it can be mounted
-- terminal, TTY session, text input, loader, and device manager availability are observed through registry watches or acquisition attempts
+- TTY session, text input, loader, and device manager availability are observed through registry watches or acquisition attempts
+- terminal readiness is reported to init through a private Signal and directly delegated capability
 - Session Manager startup requires an authenticated ready Signal with the expected environment and full manager grant, followed by successful authenticator installation
 - configured filesystem services can remain absent while init waits
 
@@ -76,7 +77,7 @@ An exit clears subsystem-specific readiness:
 - context manager loss clears init's context and restarts the services that inherited it, including the time service
 - VFS loss resets root and configured mount progress plus driver-catalog activation
 - bootfs loss clears its mounted state
-- terminal loss returns init output to serial and clears terminal readiness
+- terminal loss returns init output to serial, revokes its capability branch, and clears terminal readiness
 - loader, input, TTY, text-input, device-manager, and shell exits clear their own started flags, TTY loss routes shared output back through the terminal while it is available
 - device-manager loss also clears driver-catalog activation
 

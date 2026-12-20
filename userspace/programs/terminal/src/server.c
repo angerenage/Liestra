@@ -10,21 +10,19 @@
 #include <base/channel.h>
 #include <base/process.h>
 
-#include <protocol/terminal.h>
 #include <system/capability.h>
 #include <system/channel.h>
 #include <system/process.h>
 #include <system/signal.h>
 #include <system/trace.h>
-#include <runtime/registry_publication.h>
 #include <runtime/stream.h>
 
-#include "input.h"
-#include "terminal.h"
+#include <terminal/protocol.h>
 
-#define TERMINAL_PROTOCOL_VERSION_MAJOR 1u
-#define TERMINAL_PROTOCOL_VERSION_MINOR 0u
-#define TERMINAL_SERVICE_OBJECT_ID 1u
+#include "bootstrap.h"
+#include "input.h"
+#include "stream_access.h"
+#include "terminal.h"
 
 TRACE_LABEL(trace_terminal_write, "terminal/write");
 
@@ -159,11 +157,12 @@ static bool dispatch_request(
 				                                                                 : SYSCALL_STATUS_FAILED);
 	}
 	if (header.op == STREAM_OP_READ) {
-		if ((call->rights & CAP_MANAGE) == 0u) return reply_request(call, NULL, 0u, SYSCALL_STATUS_DENIED);
+		if (!terminal_stream_access(call->rights, CAP_READ))
+			return reply_request(call, NULL, 0u, SYSCALL_STATUS_DENIED);
 		return terminal_input_read(input, call, data);
 	}
 	if (header.op != STREAM_OP_WRITE) return reply_request(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
-	if ((call->rights & CAP_WRITE) == 0u) return reply_request(call, NULL, 0u, SYSCALL_STATUS_DENIED);
+	if (!terminal_stream_access(call->rights, CAP_WRITE)) return reply_request(call, NULL, 0u, SYSCALL_STATUS_DENIED);
 	if (call->request_size < sizeof(request) || call->response_capacity < sizeof(response))
 		return reply_request(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 	memcpy(&request, data, sizeof(request));
@@ -179,62 +178,13 @@ static bool dispatch_request(
 	return reply_request(call, &response, sizeof(response), SYSCALL_STATUS_OK);
 }
 
-static bool advertise_terminal(channel_id_t* out_endpoint, cap_id_t* out_activity) {
-	const struct registry_service_selector selector = {
-		.namespace_path = TERMINAL_NAMESPACE,
-		.protocol = TERMINAL_PROTOCOL_NAME,
-		.major = TERMINAL_PROTOCOL_VERSION_MAJOR,
-		.service = TERMINAL_SERVICE_NAME,
-	};
-	struct self_info self = {
-		.self_cap = CAP_ID_INVALID,
-		.address_space_cap = CAP_ID_INVALID,
-		.main_thread_cap = CAP_ID_INVALID,
-	};
-	struct registry_call_result result;
-	cap_id_t service_cap = CAP_ID_INVALID;
-	syscall_status_t status;
-	bool advertised = false;
-
-	if (out_endpoint == NULL || out_activity == NULL) return false;
-	*out_endpoint = CHANNEL_ID_INVALID;
-	*out_activity = CAP_ID_INVALID;
-	status = process_self_info(&self);
-	if (status != SYSCALL_STATUS_OK || self.pid == PROCESS_PID_INVALID) goto cleanup;
-	status = channel_create(out_endpoint, out_activity);
-	if (status != SYSCALL_STATUS_OK) goto cleanup;
-	status = cap_publish(*out_endpoint,
-			TERMINAL_SERVICE_OBJECT_ID,
-			self.pid,
-			TERMINAL_TTY_RIGHTS | CAP_DELEGATE | CAP_DELEGATE_PEER,
-			CAP_ID_INVALID,
-			&service_cap);
-	if (status != SYSCALL_STATUS_OK) goto cleanup;
-	result = registry_advertise_with_rights(&selector,
-			TERMINAL_PROTOCOL_VERSION_MINOR,
-			service_cap,
-			TERMINAL_TTY_RIGHTS | CAP_DELEGATE,
-			TERMINAL_CLIENT_RIGHTS);
-	advertised = result.status == REGISTRY_STATUS_OK && result.transport_status == SYSCALL_STATUS_OK;
-
-cleanup:
-	if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
-	if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
-	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
-	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
-	if (!advertised) {
-		if (service_cap != CAP_ID_INVALID) (void)cap_drop(service_cap);
-		if (*out_endpoint != CHANNEL_ID_INVALID) (void)channel_destroy(*out_endpoint);
-		*out_endpoint = CHANNEL_ID_INVALID;
-		*out_activity = CAP_ID_INVALID;
-	}
-	return advertised;
-}
-
-int terminal_server_run(struct terminal* terminal) {
+int terminal_server_run(struct terminal* terminal, process_id_t init, cap_id_t ready) {
 	static uint8_t request_data[CAP_MAX_REQUEST_SIZE];
-	channel_id_t endpoint;
-	cap_id_t activity_cap;
+	channel_id_t endpoint = CHANNEL_ID_INVALID;
+	cap_id_t activity_cap = CAP_ID_INVALID;
+	cap_id_t service_cap = CAP_ID_INVALID;
+	struct self_info self = {0};
+	bool ready_sent = false;
 	struct terminal_input* input = NULL;
 	int result = 1;
 
@@ -246,10 +196,18 @@ int terminal_server_run(struct terminal* terminal) {
 		printf("terminal: input startup failed\n");
 		goto cleanup;
 	}
-	if (!advertise_terminal(&endpoint, &activity_cap)) {
-		printf("terminal: advertisement failed\n");
+	if (process_self_info(&self) != SYSCALL_STATUS_OK || self.pid == PROCESS_PID_INVALID ||
+			channel_create(&endpoint, &activity_cap) != SYSCALL_STATUS_OK ||
+			!terminal_publish_ready(endpoint, self.pid, init, ready, &service_cap)) {
+		printf("terminal: startup handshake failed\n");
 		goto cleanup;
 	}
+	ready_sent = true;
+	if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
+	if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
+	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
+	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
+	self = (struct self_info){0};
 	for (;;) {
 		bool received;
 		syscall_status_t status;
@@ -271,6 +229,16 @@ int terminal_server_run(struct terminal* terminal) {
 	}
 
 cleanup:
+	if (!ready_sent) {
+		struct signal_send_response response;
+		(void)signal_send(ready, CAP_ID_INVALID, 0u, 0u, 0u, SIGNAL_SEND_FLAG_NONE, &response);
+	}
+	if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
+	if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
+	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
+	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
+	if (endpoint != CHANNEL_ID_INVALID) (void)channel_destroy(endpoint);
+	if (service_cap != CAP_ID_INVALID) (void)cap_drop(service_cap);
 	terminal_input_destroy(input);
 	return result;
 }

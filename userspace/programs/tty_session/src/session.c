@@ -10,7 +10,6 @@
 #include <base/channel.h>
 #include <base/process.h>
 
-#include <protocol/terminal.h>
 #include <protocol/tty_session.h>
 #include <system/capability.h>
 #include <system/channel.h>
@@ -21,7 +20,9 @@
 #include <system/time.h>
 #include <runtime/registry_publication.h>
 #include <runtime/stream.h>
-#include <runtime/terminal.h>
+
+#include <terminal/client.h>
+#include <terminal/protocol.h>
 
 #include "discipline.h"
 

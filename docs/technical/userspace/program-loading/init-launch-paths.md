@@ -40,7 +40,7 @@ If the caller requests a process capability, init retains it for supervision. Ot
 1. Acquires VFS from the registry.
 2. Opens the executable file with read and delegate rights.
 3. Calls `program_load("elf64", ...)`.
-4. Acquires optional terminal or TTY input for init with delegation authority.
+4. Delegates init's private terminal capability or acquires TTY input for init with delegation authority.
 5. Uses init's output Stream for background services and TTY output for an interactive launch when available.
 6. Builds ordered `struct program_capability_argument` entries.
 7. Calls `program_run()` and drops the returned main-thread grant.

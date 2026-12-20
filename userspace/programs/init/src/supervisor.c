@@ -9,7 +9,6 @@
 #include <protocol/device_manager_control.h>
 #include <protocol/filesystem.h>
 #include <protocol/loader.h>
-#include <protocol/terminal.h>
 #include <protocol/text_input.h>
 #include <protocol/tty_session.h>
 #include <protocol/vfs.h>
@@ -28,6 +27,8 @@
 #include <runtime/vfs.h>
 #include <runtime/vfs_admin.h>
 
+#include <terminal/protocol.h>
+
 #include "configuration.h"
 #include "device_manager.h"
 #include "identity.h"
@@ -36,6 +37,7 @@
 #include "root_pivot.h"
 #include "session.h"
 #include "supervisor_policy.h"
+#include "terminal.h"
 
 #define BOOTFS_SERVICE_NAME "boot"
 #define VFS_PROTOCOL_VERSION_MAJOR 1u
@@ -282,8 +284,6 @@ enum bootfs_mount_readiness {
 	BOOTFS_MOUNT_FAILED,
 };
 
-#define TERMINAL_PROTOCOL_VERSION_MAJOR 1u
-#define TERMINAL_PROTOCOL_VERSION_MINOR 0u
 #define TTY_SESSION_PROTOCOL_VERSION_MAJOR 1u
 #define TTY_SESSION_PROTOCOL_VERSION_MINOR 0u
 #define TEXT_INPUT_PROTOCOL_VERSION_MAJOR 1u
@@ -361,8 +361,7 @@ static bool launch_time_service(const struct init_state* init, const char* timez
 	return cap_drop(boot_time) == SYSCALL_STATUS_OK && launched;
 }
 
-static bool launch_terminal(const struct init_state* init, bool* out_launched, cap_id_t* out_process_cap) {
-	struct program_capability_argument argument;
+static bool launch_terminal(struct init_state* init, bool* out_launched, cap_id_t* out_process_cap) {
 	cap_id_t framebuffer_cap = CAP_ID_INVALID;
 	syscall_status_t status;
 	bool launched;
@@ -377,11 +376,7 @@ static bool launch_terminal(const struct init_state* init, bool* out_launched, c
 		return false;
 	}
 
-	argument = (struct program_capability_argument){
-		.capability = framebuffer_cap,
-		.rights = CAP_CALL | CAP_READ | CAP_WRITE | CAP_MAP,
-	};
-	launched = bootstrap_launch(init, "terminal.elf", "terminal", 0u, NULL, 1u, &argument, out_process_cap);
+	launched = bootstrap_launch_terminal(init, framebuffer_cap, out_process_cap);
 	if (launched) *out_launched = true;
 
 	status = cap_drop(framebuffer_cap);
@@ -393,30 +388,15 @@ static bool launch_terminal(const struct init_state* init, bool* out_launched, c
 	return launched;
 }
 
-static bool use_terminal_output(process_id_t* out_terminal_pid) {
-	const struct registry_protocol_query query = {
-		.namespace_path = TERMINAL_NAMESPACE,
-		.protocol = TERMINAL_PROTOCOL_NAME,
-		.major = TERMINAL_PROTOCOL_VERSION_MAJOR,
-		.minor = TERMINAL_PROTOCOL_VERSION_MINOR,
-	};
-	struct registry_service_handle terminal = {.capability = CAP_ID_INVALID};
-	struct registry_call_result result = registry_acquire(&query, TERMINAL_SERVICE_NAME, &terminal);
-	if (result.transport_status != SYSCALL_STATUS_OK || result.status != REGISTRY_STATUS_OK ||
-			terminal.owner == PROCESS_PID_INVALID) {
-		if (terminal.capability != CAP_ID_INVALID) (void)cap_drop(terminal.capability);
-		return false;
-	}
-
+static bool use_terminal_output(const struct init_state* init) {
 	cap_id_t output = CAP_ID_INVALID;
-	result = registry_grant(supervisor_pid, &query, TERMINAL_SERVICE_NAME, TERMINAL_OUTPUT_RIGHTS, &output);
-	(void)cap_drop(terminal.capability);
-	if (result.transport_status != SYSCALL_STATUS_OK || result.status != REGISTRY_STATUS_OK) return false;
-	if (output_stream_set_sink(output, terminal.owner, PROCESS_PID_INVALID) != SYSCALL_STATUS_OK) {
+	if (init->terminal_cap == CAP_ID_INVALID || init->terminal_pid == PROCESS_PID_INVALID ||
+			cap_delegate(init->terminal_cap, supervisor_pid, TERMINAL_OUTPUT_RIGHTS, &output) != SYSCALL_STATUS_OK)
+		return false;
+	if (output_stream_set_sink(output, init->terminal_pid, PROCESS_PID_INVALID) != SYSCALL_STATUS_OK) {
 		(void)cap_drop(output);
 		return false;
 	}
-	*out_terminal_pid = terminal.owner;
 	return true;
 }
 
@@ -867,12 +847,6 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 		.major = FILESYSTEM_PROTOCOL_VERSION_MAJOR,
 		.service = BOOTFS_SERVICE_NAME,
 	};
-	static const struct registry_service_selector terminal_selector = {
-		.namespace_path = TERMINAL_NAMESPACE,
-		.protocol = TERMINAL_PROTOCOL_NAME,
-		.major = TERMINAL_PROTOCOL_VERSION_MAJOR,
-		.service = TERMINAL_SERVICE_NAME,
-	};
 	static const struct registry_service_selector text_input_selector = {
 		.namespace_path = TEXT_INPUT_NAMESPACE,
 		.protocol = TEXT_INPUT_PROTOCOL_NAME,
@@ -899,7 +873,6 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 	};
 	const struct registry_service_selector* watched_services[] = {
 		&vfs_selector,
-		&terminal_selector,
 		&tty_session_selector,
 		&text_input_selector,
 		&loader_selector,
@@ -918,7 +891,6 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 	bool terminal_started = false;
 	bool terminal_ready = false;
 	bool terminal_available = false;
-	process_id_t terminal_pid = PROCESS_PID_INVALID;
 	bool input_manager_started = false;
 	bool keyboard_controller_started = false;
 	bool text_input_started = false;
@@ -1102,6 +1074,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			process_begin_launch(&processes[SUPERVISED_TERMINAL]);
 			bool launched = launch_terminal(init, &terminal_launched, &process_cap);
 			if (!launched) {
+				if (init_terminal_cleanup(init) != SYSCALL_STATUS_OK) return 1;
 				if (!process_finish_launch(&processes[SUPERVISED_TERMINAL],
 							SUPERVISED_TERMINAL,
 							self.self_cap,
@@ -1118,16 +1091,15 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 											 true,
 											 process_cap))
 				return 1;
-			if (terminal_launched && processes[SUPERVISED_TERMINAL].state != SUPERVISED_PROCESS_RUNNING) continue;
+			if (terminal_launched && processes[SUPERVISED_TERMINAL].state != SUPERVISED_PROCESS_RUNNING) {
+				if (init_terminal_cleanup(init) != SYSCALL_STATUS_OK) return 1;
+				continue;
+			}
 			if (!terminal_launched) processes[SUPERVISED_TERMINAL].state = SUPERVISED_PROCESS_DISABLED;
 			terminal_started = true;
-			terminal_ready = !terminal_launched;
-			terminal_available = terminal_launched;
-			continue;
-		}
-		if (terminal_started && !terminal_ready && service_available(&terminal_selector)) {
-			if (!use_terminal_output(&terminal_pid)) return 1;
 			terminal_ready = true;
+			terminal_available = terminal_launched;
+			if (terminal_launched && !use_terminal_output(init)) return 1;
 			continue;
 		}
 		if (driver_catalog_updated && terminal_ready && !tty_session_started) {
@@ -1154,7 +1126,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			}
 		}
 		if (tty_session_started && !tty_session_ready && service_available(&tty_session_selector)) {
-			if (!use_tty_output(terminal_pid)) return 1;
+			if (!use_tty_output(init->terminal_pid)) return 1;
 			tty_session_ready = true;
 			continue;
 		}
@@ -1455,11 +1427,18 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 					return 1;
 				}
 			}
+			if (event.process == SUPERVISED_TERMINAL ||
+					(supervisor_dependent_mask(event.process) & (1ull << SUPERVISED_TERMINAL)) != 0u) {
+				(void)output_stream_set_sink(CAP_ID_INVALID, PROCESS_PID_INVALID, PROCESS_PID_INVALID);
+				if (init_terminal_cleanup(init) != SYSCALL_STATUS_OK) {
+					(void)channel_reply(call.call_id, NULL, 0u, SYSCALL_STATUS_FAILED);
+					return 1;
+				}
+			}
 			terminate_process_dependents(processes, event.process);
 			switch (event.process) {
 			case SUPERVISED_REGISTRY:
 				(void)output_stream_set_sink(CAP_ID_INVALID, PROCESS_PID_INVALID, PROCESS_PID_INVALID);
-				terminal_pid = PROCESS_PID_INVALID;
 				system_identities_loaded = false;
 				(void)registry_set_capability(CAP_ID_INVALID);
 				(void)registry_set_publication_capability(CAP_ID_INVALID);
@@ -1495,7 +1474,6 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				break;
 			case SUPERVISED_CONTEXT_MANAGER:
 				(void)output_stream_set_sink(CAP_ID_INVALID, PROCESS_PID_INVALID, PROCESS_PID_INVALID);
-				terminal_pid = PROCESS_PID_INVALID;
 				reset_context_manager(init);
 				registry_watches_ready = false;
 				break;
@@ -1522,7 +1500,6 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				break;
 			case SUPERVISED_TERMINAL:
 				(void)output_stream_set_sink(CAP_ID_INVALID, PROCESS_PID_INVALID, PROCESS_PID_INVALID);
-				terminal_pid = PROCESS_PID_INVALID;
 				terminal_started = false;
 				terminal_ready = false;
 				terminal_available = false;
@@ -1531,7 +1508,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			case SUPERVISED_TTY_SESSION:
 				tty_session_started = false;
 				tty_session_ready = false;
-				if (!terminal_ready || !terminal_available || !use_terminal_output(&terminal_pid))
+				if (!terminal_ready || !terminal_available || !use_terminal_output(init))
 					(void)output_stream_set_sink(CAP_ID_INVALID, PROCESS_PID_INVALID, PROCESS_PID_INVALID);
 				(void)display_set_standard_streams(CAP_ID_INVALID, init->output_stream_cap, init->output_stream_cap);
 				break;

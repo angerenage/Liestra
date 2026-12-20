@@ -6,7 +6,7 @@
 
 Init launches the TTY with a privileged terminal capability and waits for `io/tty@1.0/default`. The registry gives ordinary clients call, read, and write rights. Init can grant a foreground controller additional manage and delegate rights, and can grant a trusted owner execute rights for acquiring exclusive access. All calls require call rights.
 
-Read, write, and attribute operations use the TTY capability. A controller selects the foreground process and manages terminal selection and clipboard contents. Terminal dimensions, cursor, selection, and clipboard queries are forwarded through the TTY. The terminal still advertises output and metadata rights directly. Upstream input services also retain their public event grants.
+Read, write, and attribute operations use the TTY capability. A controller selects the foreground process and manages terminal selection and clipboard contents. Terminal dimensions, cursor, selection, and clipboard queries are forwarded through the TTY. The framebuffer terminal is not advertised in the registry; init passes its private capability to the TTY. Upstream input services retain their public event grants.
 
 With no selected foreground process, reads require a controller grant. When a foreground PID is selected, reads must come from that PID. Writes and attribute changes are available to ordinary clients unless an exclusive lease is active.
 
@@ -41,7 +41,7 @@ A trusted holder of owner rights can request a lease by directly delegating a re
 
 Releasing the lease, dropping its last grant, or terminating the owner restores the saved attributes, discards input, and revokes the lease. A bounded monitor checks for owner or lease loss. A failed acquisition reply rolls the lease back. Terminal rendering, existing screen contents, selection, and clipboard contents are not saved as part of the attribute snapshot.
 
-Init routes service output through an output Stream that switches to the TTY when it is ready. It drains writes to the former direct terminal destination before marking the TTY ready. During exclusive access, ordinary service output is rejected rather than sent around the TTY. Terminal and TTY diagnostics use the serial fallback to avoid calling themselves recursively. Direct terminal output and upstream input services remain available through their existing public grants.
+Init routes service output through an output Stream that switches to the TTY when it is ready. It drains writes to the former direct terminal destination before marking the TTY ready. During exclusive access, ordinary service output is rejected rather than sent around the TTY. Terminal and TTY diagnostics use the serial fallback to avoid calling themselves recursively. Upstream input services remain available through their existing public grants.
 
 This native interface implements a useful termios-inspired subset. POSIX compatibility, terminal job-control signals beyond interrupt, login, and multiple TTYs are outside the current implementation.
 
