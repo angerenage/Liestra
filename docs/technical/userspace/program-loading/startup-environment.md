@@ -56,9 +56,9 @@ Bootstrap children receive allocator rights including `CAP_DELEGATE` from init. 
 
 ## Standard output during startup
 
-`serial_stream_create()` in `userspace/programs/init/src/serial_stream.c` exposes init's raw serial kernel capability through the generic Stream protocol. Setup uses the process identity and self grant to publish the Stream and start its detached server thread, then drops the returned process, AddressSpace, and main-thread grants on success or failure. The published root has no read right, so client read calls are denied. The dispatch path would return unavailable to a read-authorized grant. Writes synchronously forward the payload to the serial capability and report the complete accepted size.
+`output_stream_create()` in `userspace/programs/init/src/output_stream.c` exposes a write-only Stream for init and supervised services. It initially forwards writes to init's raw serial capability. Setup publishes the Stream and starts its detached server thread, then releases temporary process identity grants.
 
-Init initially installs this Stream as stdout and stderr. Early children receive delegated serial output. When the terminal service becomes ready, `use_terminal_output()` replaces init's standard output capabilities, and later launch helpers prefer the terminal service. Systems without a framebuffer keep serial output and disable the terminal-dependent TTY session and shell.
+Init installs this Stream as stdout and stderr and delegates it to early children. When the terminal becomes ready, init switches the Stream's destination to the screen, including for children launched earlier. Once the TTY is available, init routes the Stream through it and waits for prior direct terminal writes to finish. Later interactive programs use the TTY directly. If the TTY exits, init returns the Stream to the terminal while the TTY is restarted; terminal or registry loss returns it to serial. Terminal and TTY diagnostics use serial to avoid a recursive output call. Systems without a framebuffer keep serial output and disable the terminal-dependent TTY session and shell.
 
 The Stream protocol and standard I/O adapters are implemented in `userspace/include/runtime/stream.h`, `userspace/runtime/stream.c`, `userspace/system/display.c`, and `userspace/runtime/stdio.c`.
 

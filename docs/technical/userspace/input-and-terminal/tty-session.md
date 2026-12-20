@@ -41,7 +41,7 @@ A trusted holder of owner rights can request a lease by directly delegating a re
 
 Releasing the lease, dropping its last grant, or terminating the owner restores the saved attributes, discards input, and revokes the lease. A bounded monitor checks for owner or lease loss. A failed acquisition reply rolls the lease back. Terminal rendering, existing screen contents, selection, and clipboard contents are not saved as part of the attribute snapshot.
 
-Init supplies the framebuffer terminal for shell stdout and stderr when it is available. Programs can write through a TTY capability to use its output attributes. A lease restricts TTY calls, while direct terminal output and upstream input grants remain accessible.
+Init routes service output through an output Stream that switches to the TTY when it is ready. It drains writes to the former direct terminal destination before marking the TTY ready. During exclusive access, ordinary service output is rejected rather than sent around the TTY. Terminal and TTY diagnostics use the serial fallback to avoid calling themselves recursively. Direct terminal output and upstream input services remain available through their existing public grants.
 
 This native interface implements a useful termios-inspired subset. POSIX compatibility, terminal job-control signals beyond interrupt, login, and multiple TTYs are outside the current implementation.
 

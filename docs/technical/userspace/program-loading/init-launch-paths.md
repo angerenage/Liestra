@@ -41,7 +41,7 @@ If the caller requests a process capability, init retains it for supervision. Ot
 2. Opens the executable file with read and delegate rights.
 3. Calls `program_load("elf64", ...)`.
 4. Acquires optional terminal or TTY input for init with delegation authority.
-5. Acquires terminal output, falling back to init's serial Stream only when the terminal service is not found.
+5. Uses init's output Stream for background services and TTY output for an interactive launch when available.
 6. Builds ordered `struct program_capability_argument` entries.
 7. Calls `program_run()` and drops the returned main-thread grant.
 8. Returns the process capability to the supervisor.
@@ -65,7 +65,7 @@ Bootstrap output is delegated directly to the target PID. Installed launch passe
 - init arguments
 - optional ACPI, Device Tree, DMA, and x86 I/O-port resources
 - required interrupt and memory-allocator authority
-- terminal or serial output
+- init's supervised output Stream
 
 The function distinguishes loader or VFS unavailability from a failed launch. The supervisor leaves the process stopped while dependencies are unavailable and retries hard failures with backoff.
 

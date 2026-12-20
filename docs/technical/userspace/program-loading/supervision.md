@@ -47,7 +47,7 @@ The main loop starts the context manager after the registry and waits for init's
 9. Reload the complete identity catalogue and start the Session Manager after the persistent root is available.
 10. Ask the device manager to replace the boot driver catalog with `/etc/drivers.yaml`.
 11. Start the installed input stack.
-12. Start the installed TTY session when a terminal exists.
+12. Start the installed TTY session when a terminal exists, switch the shared output Stream to the TTY, and drain earlier direct terminal writes.
 13. Start the shell after text-input and TTY-session services are available, it does not depend on the Session Manager.
 
 The source order is not the dependency order by itself. Guards such as `driver_catalog_updated`, service availability, and per-process state defer later branches until prerequisites are true.
@@ -77,7 +77,7 @@ An exit clears subsystem-specific readiness:
 - VFS loss resets root and configured mount progress plus driver-catalog activation
 - bootfs loss clears its mounted state
 - terminal loss returns init output to serial and clears terminal readiness
-- loader, input, TTY, text-input, device-manager, and shell exits clear their own started flags
+- loader, input, TTY, text-input, device-manager, and shell exits clear their own started flags, TTY loss routes shared output back through the terminal while it is available
 - device-manager loss also clears driver-catalog activation
 
 The dependency policy also selects running transitive dependents for termination. Terminal loss stops the TTY session and shell. Input-manager, keyboard-controller, or text-input loss stops the downstream input chain and shell. Identity-manager loss stops the device manager, the installed input chain and shell. Device-manager loss stops the installed input chain and shell. VFS loss stops bootfs, the device manager, installed input chain, and shell, while the loader remains alive because it does not require the running VFS service after startup. Registry loss selects every other running entry because all service discovery state belongs to the failed process.

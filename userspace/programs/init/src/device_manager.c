@@ -9,7 +9,6 @@
 #include <base/startup.h>
 
 #include <protocol/device_manager.h>
-#include <protocol/terminal.h>
 #include <protocol/vfs.h>
 #include <system/capability.h>
 #include <system/kernel_resource.h>
@@ -22,8 +21,6 @@
 #define DEVICE_MANAGER_FILE_PATH "/boot/device_manager.elf"
 #define DEVICE_MANAGER_PROCESS_NAME "device-manager"
 #define DEVICE_MANAGER_LOADER_SERVICE "elf64"
-#define TERMINAL_PROTOCOL_VERSION_MAJOR 1u
-#define TERMINAL_PROTOCOL_VERSION_MINOR 0u
 #define VFS_PROTOCOL_VERSION_MAJOR 1u
 #define VFS_PROTOCOL_VERSION_MINOR 0u
 
@@ -42,27 +39,10 @@ static bool device_manager_drop_capability(cap_id_t* capability, const char* des
 
 static syscall_status_t device_manager_output_stream(
 		const struct init_state* init, cap_id_t* out_capability, bool* out_owned) {
-	const struct registry_protocol_query query = {
-		.namespace_path = TERMINAL_NAMESPACE,
-		.protocol = TERMINAL_PROTOCOL_NAME,
-		.major = TERMINAL_PROTOCOL_VERSION_MAJOR,
-		.minor = TERMINAL_PROTOCOL_VERSION_MINOR,
-	};
-	struct registry_service_handle terminal = {.capability = CAP_ID_INVALID};
-	enum registry_status registry_status;
-
 	if (init == NULL || out_capability == NULL || out_owned == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
-	*out_capability = CAP_ID_INVALID;
+	*out_capability = init->output_stream_cap;
 	*out_owned = false;
-	registry_status = registry_acquire(&query, TERMINAL_SERVICE_NAME, &terminal).status;
-	if (registry_status == REGISTRY_STATUS_OK) {
-		*out_capability = terminal.capability;
-		*out_owned = true;
-		return SYSCALL_STATUS_OK;
-	}
-	if (registry_status != REGISTRY_STATUS_NOT_FOUND) return SYSCALL_STATUS_FAILED;
-	*out_capability = init->serial_stream_cap;
-	return SYSCALL_STATUS_OK;
+	return *out_capability == CAP_ID_INVALID ? SYSCALL_STATUS_BAD_ARGUMENT : SYSCALL_STATUS_OK;
 }
 
 static syscall_status_t device_manager_optional_resource(

@@ -88,52 +88,25 @@ static void rollback_bootstrap_process(
 static syscall_status_t delegate_output_stream(
 		const struct init_state* init, process_id_t target, bool delegatable, cap_id_t* out_capability) {
 	const struct registry_protocol_query query = {
-		.namespace_path = TERMINAL_NAMESPACE,
-		.protocol = TERMINAL_PROTOCOL_NAME,
-		.major = TERMINAL_PROTOCOL_VERSION_MAJOR,
-		.minor = TERMINAL_PROTOCOL_VERSION_MINOR,
+		.namespace_path = TTY_SESSION_NAMESPACE,
+		.protocol = TTY_SESSION_PROTOCOL_NAME,
+		.major = TTY_SESSION_PROTOCOL_VERSION_MAJOR,
+		.minor = TTY_SESSION_PROTOCOL_VERSION_MINOR,
 	};
-	struct registry_service_handle terminal = {.capability = CAP_ID_INVALID};
-	struct self_info self = {
-		.self_cap = CAP_ID_INVALID, .address_space_cap = CAP_ID_INVALID, .main_thread_cap = CAP_ID_INVALID
-	};
-	enum registry_status registry_status;
-	syscall_status_t status;
-	cap_rights_t rights = TERMINAL_OUTPUT_RIGHTS | (delegatable ? CAP_DELEGATE : 0u);
+	cap_rights_t rights = CAP_CALL | CAP_WRITE | (delegatable ? CAP_DELEGATE : 0u);
 
 	if (init == NULL || target == PROCESS_PID_INVALID || out_capability == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
 	*out_capability = CAP_ID_INVALID;
-	status = process_self_info(&self);
-	if (status != SYSCALL_STATUS_OK) goto cleanup;
-	if (self.pid == PROCESS_PID_INVALID) {
-		status = SYSCALL_STATUS_FAILED;
-		goto cleanup;
-	}
-	if (registry_get_capability() == CAP_ID_INVALID || context_get_capability() == CAP_ID_INVALID) {
-		status = cap_delegate(init->serial_stream_cap, target, rights, out_capability);
-		goto cleanup;
-	}
-	struct registry_call_result result = registry_acquire(&query, TERMINAL_SERVICE_NAME, &terminal);
-	registry_status = result.status;
-	if (registry_status == REGISTRY_STATUS_OK) {
-		status = cap_delegate(terminal.capability, target, rights, out_capability);
-		goto cleanup;
-	}
-	if (registry_status != REGISTRY_STATUS_NOT_FOUND) {
-		status = SYSCALL_STATUS_FAILED;
-		goto cleanup;
-	}
-	status = cap_delegate(init->serial_stream_cap, target, rights, out_capability);
 
-cleanup:
-	if (terminal.capability != CAP_ID_INVALID && cap_drop(terminal.capability) != SYSCALL_STATUS_OK &&
-			status == SYSCALL_STATUS_OK)
-		status = SYSCALL_STATUS_FAILED;
-	if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
-	if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
-	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
-	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
-	return status;
+	if (delegatable && registry_get_capability() != CAP_ID_INVALID && context_get_capability() != CAP_ID_INVALID) {
+		struct registry_call_result result =
+				registry_grant(target, &query, TTY_SESSION_SERVICE_NAME, rights, out_capability);
+		if (result.transport_status != SYSCALL_STATUS_OK) return result.transport_status;
+		if (result.status == REGISTRY_STATUS_OK) return SYSCALL_STATUS_OK;
+		if (result.status != REGISTRY_STATUS_NOT_FOUND) return SYSCALL_STATUS_FAILED;
+	}
+
+	return cap_delegate(init->output_stream_cap, target, rights, out_capability);
 }
 
 static syscall_status_t install_input_stream(
@@ -562,27 +535,41 @@ bool bootstrap_launch_interactive(const struct init_state* init, const char* mod
 }
 
 static syscall_status_t acquire_output_stream(
-		const struct init_state* init, cap_id_t* out_capability, bool* out_owned) {
+		const struct init_state* init, bool interactive, cap_id_t* out_capability, bool* out_owned) {
 	const struct registry_protocol_query query = {
-		.namespace_path = TERMINAL_NAMESPACE,
-		.protocol = TERMINAL_PROTOCOL_NAME,
-		.major = TERMINAL_PROTOCOL_VERSION_MAJOR,
-		.minor = TERMINAL_PROTOCOL_VERSION_MINOR,
+		.namespace_path = TTY_SESSION_NAMESPACE,
+		.protocol = TTY_SESSION_PROTOCOL_NAME,
+		.major = TTY_SESSION_PROTOCOL_VERSION_MAJOR,
+		.minor = TTY_SESSION_PROTOCOL_VERSION_MINOR,
 	};
-	struct registry_service_handle terminal = {.capability = CAP_ID_INVALID};
-	struct registry_call_result result;
+	struct self_info self = {0};
 
 	if (init == NULL || out_capability == NULL || out_owned == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
 	*out_capability = CAP_ID_INVALID;
 	*out_owned = false;
-	result = registry_acquire(&query, TERMINAL_SERVICE_NAME, &terminal);
+
+	if (!interactive) {
+		*out_capability = init->output_stream_cap;
+		return SYSCALL_STATUS_OK;
+	}
+
+	syscall_status_t status = process_self_info(&self);
+	if (status != SYSCALL_STATUS_OK) return status;
+	if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
+	if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
+	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
+	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
+
+	struct registry_call_result result = registry_grant(
+			self.pid, &query, TTY_SESSION_SERVICE_NAME, CAP_CALL | CAP_WRITE | CAP_DELEGATE, out_capability);
 	if (result.status == REGISTRY_STATUS_OK && result.transport_status == SYSCALL_STATUS_OK) {
-		*out_capability = terminal.capability;
 		*out_owned = true;
 		return SYSCALL_STATUS_OK;
 	}
+	if (result.transport_status != SYSCALL_STATUS_OK) return result.transport_status;
 	if (result.status != REGISTRY_STATUS_NOT_FOUND) return SYSCALL_STATUS_FAILED;
-	*out_capability = init->serial_stream_cap;
+
+	*out_capability = init->output_stream_cap;
 	return SYSCALL_STATUS_OK;
 }
 
@@ -660,7 +647,7 @@ static bool installed_launch_internal(const struct init_state* init, const char*
 			goto cleanup;
 		}
 	}
-	status = acquire_output_stream(init, &output_cap, &output_owned);
+	status = acquire_output_stream(init, delegatable_output, &output_cap, &output_owned);
 	if (status != SYSCALL_STATUS_OK) {
 		printf("init: output stream acquisition for %s failed: %u\n", description, (unsigned)status);
 		goto cleanup;
@@ -675,7 +662,7 @@ static bool installed_launch_internal(const struct init_state* init, const char*
 	};
 	capv[PROCESS_STARTUP_CAP_STDOUT] = (struct program_capability_argument){
 		.capability = output_cap,
-		.rights = TERMINAL_OUTPUT_RIGHTS | (delegatable_output ? CAP_DELEGATE : 0u),
+		.rights = CAP_CALL | CAP_WRITE | (delegatable_output ? CAP_DELEGATE : 0u),
 	};
 	capv[PROCESS_STARTUP_CAP_STDERR] = capv[PROCESS_STARTUP_CAP_STDOUT];
 	if (global_publication) {

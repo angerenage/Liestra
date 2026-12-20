@@ -8,7 +8,7 @@ init_elf = executable('init.elf',
 		'src/identity.c',
 		'src/session.c',
 		'src/device_manager.c',
-		'src/serial_stream.c',
+		'src/output_stream.c',
 		'src/root_pivot.c',
 		'src/supervisor.c',
 		'src/supervisor_policy.c',
@@ -26,6 +26,13 @@ userspace_programs += init_elf
 
 if get_option('tests')
 	hosted_test_suites += [{
+		'name': 'init_output_stream',
+		'sources': files('test/output_stream.c', '../../../test/mocks/base/display.c'),
+		'include_directories': [include_directories('../../include')],
+		'link_target': 'base',
+		'suites': ['unit', 'userspace'],
+	},
+	{
 		'name': 'init_identity',
 		'sources': files('test/identity.c', 'src/identity.c'),
 		'include_directories': [include_directories('../../include')],
