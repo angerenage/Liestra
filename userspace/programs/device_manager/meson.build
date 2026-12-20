@@ -49,7 +49,7 @@ if get_option('tests')
 	}]
 	hosted_test_suites += [{
 		'name': 'device_manager_catalog',
-		'sources': files('test/catalog.c', 'src/driver.c'),
+		'sources': files('test/catalog.c', 'src/driver.c', '../../../test/mocks/base/display.c'),
 		'include_directories': [include_directories('../../include'), device_manager_include],
 		'dependencies': [vfs_protocol_dep],
 		'link_target': 'libyaml',
