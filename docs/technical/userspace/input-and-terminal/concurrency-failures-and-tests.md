@@ -12,7 +12,7 @@ The keyboard controller follows the same model, with a repeat thread that update
 
 Text translation and controller reconnection run on the main thread. The server thread protects the retained text ring with `text_input.lock`. Per-keyboard composition state does not need that lock because the server never accesses it.
 
-The terminal server, text worker, and pointer worker share rendered state under `terminal.lock`. The terminal-input byte ring has a separate lock. Preedit changes take the input lock before the terminal lock. The TTY releases `session.lock` before terminal calls, Signal waits, process kills, and capability drops. A separate transition lock serializes foreground and exclusive changes with terminal writes and attribute changes.
+The terminal server, text worker, and pointer worker share rendered state under `terminal.lock`. The terminal-input byte ring has a separate lock. Preedit changes take the input lock before the terminal lock. The TTY releases `session.lock` before terminal calls, Signal waits, process kills, and capability drops. A separate transition lock serializes foreground and exclusive changes with terminal writes, attribute changes, and interrupt delivery. Input epochs and attribute generations prevent an interrupt from an earlier state from crossing a transition.
 
 All locks are busy-wait spin locks implemented with atomic test-and-set. They provide mutual exclusion but no fairness.
 

@@ -299,12 +299,19 @@ static syscall_status_t write_terminal(cap_id_t terminal, const struct tty_attri
 	return offset != 0u ? SYSCALL_STATUS_OK : status;
 }
 
-static void deliver_interrupt(struct tty_session* session) {
+static void deliver_interrupt(struct tty_session* session, uint64_t epoch, uint64_t attribute_generation) {
 	cap_id_t process_cap = CAP_ID_INVALID;
 
+	transition_lock(session);
 	session_lock(session);
+	if (session->input_paused || session->input_epoch != epoch ||
+			session->attribute_generation != attribute_generation) {
+		session_unlock(session);
+		transition_unlock(session);
+		return;
+	}
 	reject_pending_reads(session);
-	if (session->foreground_pid == PROCESS_PID_INVALID) {
+	if (session->exclusive_pid != PROCESS_PID_INVALID || session->foreground_pid == PROCESS_PID_INVALID) {
 		struct tty_attributes raw = session->attributes;
 		raw.local_flags &= ~(TTY_LOCAL_SIGNALS | TTY_LOCAL_CANONICAL | TTY_LOCAL_ECHO);
 		(void)tty_input_receive(&session->input, &raw, session->attributes.control[TTY_CONTROL_INTERRUPT]);
@@ -332,6 +339,7 @@ static void deliver_interrupt(struct tty_session* session) {
 			printf("tty session: foreground interrupt failed: %u\n", (unsigned)status);
 		finish_process_interrupt(session, process_cap);
 	}
+	transition_unlock(session);
 }
 
 /* Consume ordinary terminal input continuously. */
@@ -365,7 +373,7 @@ static void input_thread(void* opaque) {
 		session_unlock(session);
 
 		if (action.interrupt) {
-			deliver_interrupt(session);
+			deliver_interrupt(session, epoch, attribute_generation);
 			continue;
 		}
 
@@ -917,6 +925,7 @@ static bool dispatch_acquire_exclusive(struct tty_session* session, const struct
 	reject_pending_reads(session);
 	discard_input(session);
 	session->saved_attributes = session->attributes;
+	session->foreground_interrupt_pending = false;
 	session->exclusive_pid = call->caller;
 	session->exclusive_process_cap = request.process_cap;
 	session->exclusive_lease = anchor;

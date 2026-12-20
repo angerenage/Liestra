@@ -41,6 +41,8 @@ The controller calls `BEGIN_FOREGROUND` with a prepared child PID before startin
 
 A trusted holder of owner rights can request a lease by directly delegating a read proof of its own process. The TTY validates that proof against the caller, saves the current attributes, clears queued input and pending reads, and returns a nondelegable lease bound to the caller PID. While it is active, all operations through ordinary TTY grants return unavailable. The owner uses the lease for input, output, and attributes. A second owner cannot acquire a lease until the first ends.
 
+Interrupt delivery is serialized with ownership transitions and checked against the input epoch and attribute generation. Acquiring a lease clears a pending foreground interrupt; an interrupt received under the lease belongs to its owner instead of the foreground process.
+
 Releasing the lease, dropping its last grant, or terminating the owner restores the saved attributes, discards input, and revokes the lease. A bounded monitor checks for owner or lease loss. A failed acquisition reply rolls the lease back. Terminal rendering, existing screen contents, selection, and clipboard contents are not saved as part of the attribute snapshot.
 
 Init routes service output through an output Stream that switches to the TTY when it is ready. It drains writes to the former direct terminal destination before marking the TTY ready. During exclusive access, ordinary service output is rejected rather than sent around the TTY. Terminal and TTY diagnostics use the serial fallback to avoid calling themselves recursively.

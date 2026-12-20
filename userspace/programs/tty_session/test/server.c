@@ -21,7 +21,7 @@ static syscall_status_t reply_status;
 static uint8_t reply_data[CAP_MAX_RESPONSE_SIZE];
 static size_t reply_size;
 static bool reject_reply, proof_valid, owner_alive, anchor_live, lease_live, preedit_enabled;
-static unsigned discarded, unpublished, dropped;
+static unsigned discarded, unpublished, dropped, interrupted;
 static uint64_t clock_ns;
 static char output[128];
 static size_t output_size;
@@ -221,7 +221,7 @@ syscall_status_t process_self_info(struct self_info* info) {
 
 syscall_status_t process_kill(cap_id_t cap, uintptr_t code) {
 	(void)cap;
-	(void)code;
+	if (code == PROCESS_EXIT_SYSTEM_INTERRUPTED) interrupted++;
 	return SYSCALL_STATUS_OK;
 }
 
@@ -312,7 +312,7 @@ static struct tty_session new_session(void) {
 	tty_attributes_default(&session.attributes);
 	proof_valid = owner_alive = preedit_enabled = true;
 	anchor_live = lease_live = reject_reply = false;
-	discarded = unpublished = dropped = 0u;
+	discarded = unpublished = dropped = interrupted = 0u;
 	clock_ns = 1000000000u;
 	output_size = 0u;
 	monitor_entry = 0u;
@@ -592,4 +592,43 @@ Test(tty_server, canonical_eof_completes_a_pending_read_with_an_empty_reply) {
 	cr_assert_eq(reply_status, SYSCALL_STATUS_OK);
 	cr_assert_eq(reply_size, 0u);
 	cr_assert_eq(session.input.count, 0u);
+}
+
+Test(tty_server, stale_interrupt_cannot_cross_exclusive_transitions) {
+	struct tty_session session = new_session();
+	session.foreground_pid = OTHER_PID;
+	session.foreground_process_cap = PROCESS_PROOF;
+	session.foreground_interrupt_pending = true;
+	uint64_t old_epoch = session.input_epoch;
+	uint64_t attributes = session.attribute_generation;
+	uint64_t object = acquire(&session);
+	cr_assert_not(session.foreground_interrupt_pending);
+
+	deliver_interrupt(&session, old_epoch, attributes);
+	cr_assert_eq(interrupted, 0u);
+	cr_assert_eq(session.input.count, 0u);
+
+	uint64_t lease_epoch = session.input_epoch;
+	uint64_t lease_attributes = session.attribute_generation;
+	deliver_interrupt(&session, lease_epoch, lease_attributes);
+	cr_assert_eq(interrupted, 0u);
+	cr_assert_eq(session.input.count, 1u);
+	struct tty_session_release_exclusive_request release = {.header = {.op = TTY_SESSION_OP_RELEASE_EXCLUSIVE}};
+	invoke(&session, OWNER_PID, object, TTY_SESSION_LEASE_RIGHTS, &release, sizeof(release), 0u);
+	cr_assert_eq(reply_status, SYSCALL_STATUS_OK);
+	cr_assert_eq(session.input.count, 0u);
+	deliver_interrupt(&session, lease_epoch, lease_attributes);
+	cr_assert_eq(interrupted, 0u);
+	cr_assert_eq(session.input.count, 0u);
+}
+
+Test(tty_server, interrupt_from_old_attributes_is_discarded) {
+	struct tty_session session = new_session();
+	session.foreground_pid = OTHER_PID;
+	session.foreground_process_cap = PROCESS_PROOF;
+	uint64_t attributes = session.attribute_generation;
+	session.attribute_generation++;
+	deliver_interrupt(&session, session.input_epoch, attributes);
+	cr_assert_eq(interrupted, 0u);
+	cr_assert_not(session.foreground_interrupt_pending);
 }
