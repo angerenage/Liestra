@@ -14,7 +14,9 @@ A trusted launcher starts the manager with three arguments: the launcher PID, th
 
 The manager checks the delegation, provider, environment ID, domain parent and state, and identity namespace. It learns the Identity Manager PID from the provisioned binder. The ready signal carries the full manager grant and environment ID in arguments zero and one, and its sender identifies the Session Manager PID. Failure sends an invalid grant and environment. Init checks the sender, payload, environment and manager grant before directly delegating `CAP_CALL | CAP_MANAGE` to the Identity Manager. The manager advertises `system/session-manager@1.0/default` with only `SESSION_MANAGER_CLIENT_RIGHTS` (`CAP_CALL | CAP_DELEGATE`),discovery does not grant authentication, session opening or listing rights.
 
-The packaged `etc/session_credentials.yaml` catalogue is empty, so it cannot authenticate any account until provisioned. This component does not change filesystem access control. The YAML contains password verifiers and requires storage whose access is restricted by the surrounding deployment. The catalogue is loaded once at startup, updating it requires restarting the service.
+The packaged `etc/session_credentials.yaml` supplies default credentials for the `liestra` user (UID 1000), with password `liestra`.
+
+This component does not change filesystem access control. The YAML contains password verifiers and requires storage whose access is restricted by the surrounding deployment. The catalogue is loaded once at startup, updating it requires restarting the service.
 
 ## Protocol and lifecycle
 

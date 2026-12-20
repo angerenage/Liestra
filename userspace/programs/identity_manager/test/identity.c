@@ -1097,3 +1097,18 @@ Test(identity_manager, refuses_indirect_or_overprivileged_authenticator_grants) 
 	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
 	identity_manager_destroy(&manager);
 }
+
+Test(identity_manager, ordinary_session_cannot_elevate_to_raw_input) {
+	const char policy[] = "format_version: 1\n"
+						  "users: [{uid: 0, name: root, primary_gid: 0, home: /root}, "
+						  "{uid: 1000, name: alice, primary_gid: 100, home: /home/alice}]\n"
+						  "groups: [{gid: 0, name: root, contains: [2]}, {gid: 2, name: input}, "
+						  "{gid: 100, name: users}]\n" RETIRED;
+	init(policy);
+	cap_id_t session = context(10u), input = context(20u);
+	bind_user(session, 1000u);
+	bind_group(input, 2u);
+	cr_assert_eq(acquire(session, IDENTITY_OP_ELEVATE, 2u), CAP_ID_INVALID);
+	cr_assert_eq(response_status, SYSCALL_STATUS_DENIED);
+	identity_manager_destroy(&manager);
+}
