@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <base/cap.h>
@@ -78,35 +79,49 @@ static const char* state_name(enum process_state state) {
 	}
 }
 
-static bool row(const struct options* options, const struct process_domain_process_info* process) {
-	static const char* headers[] = {"PID", "DOMAIN", "STATE", "THREADS", "TRACE", "COMMAND"};
+static const char* const headers[] = {"PID", "DOMAIN", "STATE", "THREADS", "TRACE", "COMMAND"};
+
+static bool format_value(
+		enum column column, const struct process_domain_process_info* process, char* buffer, size_t capacity) {
+	int length;
+	switch (column) {
+	case COLUMN_PID:
+		length = snprintf(buffer, capacity, "%" PRIu64, process->pid);
+		break;
+	case COLUMN_DOMAIN:
+		length = snprintf(buffer, capacity, "%" PRIu64, process->domain_id);
+		break;
+	case COLUMN_STATE:
+		length = snprintf(buffer, capacity, "%s", state_name(process->state));
+		break;
+	case COLUMN_THREADS:
+		length = snprintf(buffer, capacity, "%" PRIu64, process->thread_count);
+		break;
+	case COLUMN_TRACE:
+		length = snprintf(buffer, capacity, "%" PRIu64, process->trace_id);
+		break;
+	case COLUMN_COMMAND:
+		length = snprintf(buffer, capacity, "%.*s", (int)sizeof(process->name), process->name);
+		break;
+	default:
+		return false;
+	}
+	return length >= 0 && (size_t)length < capacity;
+}
+
+static bool row(
+		const struct options* options, const size_t widths[], const struct process_domain_process_info* process) {
 	for (size_t i = 0u; i < options->count; i++) {
 		if (i != 0u && putchar(' ') == EOF) return false;
 		enum column column = options->columns[i];
-		int result;
-		if (process == NULL) result = printf("%s", headers[column]);
-		else switch (column) {
-			case COLUMN_PID:
-				result = printf("%" PRIu64, process->pid);
-				break;
-			case COLUMN_DOMAIN:
-				result = printf("%" PRIu64, process->domain_id);
-				break;
-			case COLUMN_STATE:
-				result = printf("%s", state_name(process->state));
-				break;
-			case COLUMN_THREADS:
-				result = printf("%" PRIu64, process->thread_count);
-				break;
-			case COLUMN_TRACE:
-				result = printf("%" PRIu64, process->trace_id);
-				break;
-			case COLUMN_COMMAND:
-				result = printf("%.*s", (int)sizeof(process->name), process->name);
-				break;
-			default:
-				return false;
-			}
+		char value[PROCESS_DOMAIN_NAME_MAX + 1u];
+		if (process != NULL && !format_value(column, process, value, sizeof(value))) return false;
+		const char* text = process == NULL ? headers[column] : value;
+		bool left = column == COLUMN_STATE || column == COLUMN_COMMAND;
+		int width = (int)widths[i];
+		int result = left && i + 1u == options->count ? printf("%s", text)
+		             : left                           ? printf("%-*s", width, text)
+		                                              : printf("%*s", width, text);
 		if (result < 0) return false;
 	}
 	return putchar('\n') != EOF;
@@ -173,6 +188,11 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 		return 1;
 	}
 	struct process_domain_process_info page[PAGE_SIZE];
+	struct process_domain_process_info* processes = NULL;
+	size_t process_count = 0u;
+	size_t process_capacity = 0u;
+	size_t widths[MAX_COLUMNS];
+	for (size_t i = 0u; i < options.count; i++) widths[i] = strlen(headers[options.columns[i]]);
 	process_domain_id_t domain = PROCESS_DOMAIN_ID_INVALID;
 	int result = 1;
 	if (!options.recursive) {
@@ -200,7 +220,6 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 		}
 		if (domain == PROCESS_DOMAIN_ID_INVALID) goto done;
 	}
-	if (options.headers && !row(&options, NULL)) goto done;
 	for (size_t offset = 0u;; offset += PAGE_SIZE) {
 		size_t count = 0u;
 		if (process_inspection_list(service.capability,
@@ -212,14 +231,39 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 					PAGE_SIZE,
 					&count) != SYSCALL_STATUS_OK)
 			goto done;
-		for (size_t i = 0u; i < count; i++)
-			if (!row(&options, &page[i])) goto done;
+		if (count > SIZE_MAX / sizeof(*processes) - process_count) goto done;
+		if (count != 0u) {
+			size_t needed = process_count + count;
+			if (needed > process_capacity) {
+				size_t maximum = SIZE_MAX / sizeof(*processes);
+				size_t capacity = process_capacity == 0u ? PAGE_SIZE : process_capacity;
+				while (capacity < needed) capacity = capacity > maximum / 2u ? maximum : capacity * 2u;
+				struct process_domain_process_info* next = realloc(processes, capacity * sizeof(*processes));
+				if (next == NULL) goto done;
+				processes = next;
+				process_capacity = capacity;
+			}
+			memcpy(processes + process_count, page, count * sizeof(*page));
+			process_count += count;
+		}
 		if (count < PAGE_SIZE) break;
 		if (offset > SIZE_MAX - PAGE_SIZE) goto done;
 	}
+	for (size_t i = 0u; i < process_count; i++) {
+		for (size_t j = 0u; j < options.count; j++) {
+			char value[PROCESS_DOMAIN_NAME_MAX + 1u];
+			if (!format_value(options.columns[j], &processes[i], value, sizeof(value))) goto done;
+			size_t length = strlen(value);
+			if (length > widths[j]) widths[j] = length;
+		}
+	}
+	if (options.headers && !row(&options, widths, NULL)) goto done;
+	for (size_t i = 0u; i < process_count; i++)
+		if (!row(&options, widths, &processes[i])) goto done;
 	result = 0;
 done:
 	if (result != 0) (void)fprintf(stderr, "ps: failed to list processes\n");
+	free(processes);
 	(void)cap_drop(service.capability);
 	return result;
 }
