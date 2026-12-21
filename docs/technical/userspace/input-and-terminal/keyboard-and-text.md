@@ -59,4 +59,6 @@ Text larger than the 32-byte record payload is split at UTF-8 boundaries. `TEXT_
 
 Keyboard removal, reset, and history gaps publish text reset records so consumers can discard provisional composition state.
 
+The checkpoint path serializes translation with upstream processing and reports both the text sequence and highest allocated composition ID. It does not reset a keyboard's transform context: a terminal discards frames tied to the older composition for its own stream, while other consumers can still observe the complete composition.
+
 Continue with [terminal input conversion](terminal-input.md) or [protocol event semantics](protocols-and-events.md).

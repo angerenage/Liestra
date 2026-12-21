@@ -6,6 +6,7 @@
 
 #include <base/channel.h>
 #include <base/process.h>
+#include <base/syscall.h>
 
 #include <protocol/keyboard.h>
 #include <protocol/text_input.h>
@@ -60,6 +61,8 @@ struct text_input {
 	uint64_t next_source_id;
 	uint64_t next_composition_id;
 	bool locked;
+	bool translation_locked;
+	bool checkpoint_busy;
 	bool advertised;
 	struct text_layout layout;
 	struct keyboard_text_state* keyboards;
@@ -89,6 +92,9 @@ void text_input_lock(struct text_input* input);
 
 /* Release serialized text-input state. */
 void text_input_unlock(struct text_input* input);
+
+/* Synchronize translation with a non-consuming snapshot of the upstream keyboard stream. */
+syscall_status_t text_input_get_checkpoint(struct text_input* input, struct text_input_checkpoint_response* out);
 
 /* Start the text-input capability server on a detached thread. */
 bool text_input_server_start(struct text_input* input);

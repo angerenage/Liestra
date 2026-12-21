@@ -42,6 +42,19 @@ syscall_status_t text_input_get_info(cap_id_t text_input_cap, struct text_input_
 	return SYSCALL_STATUS_OK;
 }
 
+syscall_status_t text_input_checkpoint(cap_id_t text_input_cap, struct text_input_checkpoint_response* out_checkpoint) {
+	const struct text_input_checkpoint_request request = {.header = {.op = TEXT_INPUT_OP_CHECKPOINT}};
+	struct text_input_checkpoint_response response;
+	size_t response_size = 0u;
+	if (text_input_cap == CAP_ID_INVALID || out_checkpoint == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
+	syscall_status_t status =
+			cap_call(text_input_cap, &request, sizeof(request), &response, sizeof(response), &response_size);
+	if (status != SYSCALL_STATUS_OK) return status;
+	if (response_size != sizeof(response)) return SYSCALL_STATUS_FAILED;
+	*out_checkpoint = response;
+	return SYSCALL_STATUS_OK;
+}
+
 static bool utf8_valid(const uint8_t* text, size_t size) {
 	size_t offset = 0u;
 	while (offset < size) {

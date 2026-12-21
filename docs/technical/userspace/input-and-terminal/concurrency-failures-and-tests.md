@@ -10,7 +10,7 @@ The input manager's main thread and checkpoint worker serialize discovery, sourc
 
 The keyboard controller follows the same model, with a repeat thread that updates timers and appends events under `keyboard_controller.lock`. A retry thread delays manager attachment and LED retries without blocking the main loop. Its main thread and checkpoint worker serialize the manager connection and cursor; the main thread handles reconciliation and LED routing.
 
-Text translation and controller reconnection run on the main thread. The server thread protects the retained text ring with `text_input.lock`. Per-keyboard composition state does not need that lock because the server never accesses it.
+Text translation, controller reconnection, and checkpoints serialize on `translation_locked`. The retained text ring and sequence counters use `text_input.lock`. Checkpoint requests run in separate workers, a busy checkpoint or upstream processing path returns unavailable instead of blocking the capability server on a reentrant request.
 
 The terminal server, text worker, and pointer worker share rendered state under `terminal.lock`. The terminal-input byte ring has a separate lock. Preedit changes take the input lock before the terminal lock. The TTY releases `session.lock` before terminal calls, Signal waits, process kills, and capability drops. A separate transition lock serializes foreground and exclusive changes with terminal writes, attribute changes, and interrupt delivery. Input epochs and attribute generations prevent an interrupt from an earlier state from crossing a transition.
 

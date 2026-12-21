@@ -24,6 +24,10 @@ userspace_utf8proc_dep = declare_dependency(
 	compile_args : ['-DUTF8PROC_STATIC'],
 )
 
+if get_option('tests')
+	utf8proc_hosted_headers_dep = declare_dependency(include_directories : include_directories('utf8proc'))
+endif
+
 license_files += [
 	[files('utf8proc/LICENSE.md')[0], 'utf8proc/LICENSE.md'],
 ]

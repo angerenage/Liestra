@@ -37,3 +37,17 @@ text_input_elf = executable('text_input.elf',
 )
 
 userspace_programs += text_input_elf
+
+if get_option('tests')
+	hosted_test_suites += [{
+		'name': 'text_input_checkpoint',
+		'sources': files('test/checkpoint.c'),
+		'include_directories': [include_directories('src'), text_input_include],
+		'dependencies': [keyboard_controller_protocol_dep, registry_protocol_dep, utf8proc_hosted_headers_dep,
+			test_display_mock_dep],
+		'c_args': ['-ffunction-sections', '-fdata-sections'],
+		'link_args': ['-Wl,--gc-sections'],
+		'link_target': 'base',
+		'suites': ['unit', 'userspace'],
+	}]
+endif

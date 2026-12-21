@@ -159,6 +159,7 @@ enum text_input_op {
 	TEXT_INPUT_OP_GET_INFO = 0,
 	TEXT_INPUT_OP_READ_EVENTS,
 	TEXT_INPUT_OP_ACQUIRE_EVENT_SIGNAL,
+	TEXT_INPUT_OP_CHECKPOINT,
 };
 
 /* Common operation header for text-input requests. */
@@ -213,4 +214,15 @@ struct text_input_acquire_event_signal_request {
 /* Event signal delegated to the caller with exactly CAP_WAIT. */
 struct text_input_acquire_event_signal_response {
 	cap_id_t capability;
+};
+
+/* Snapshot the text stream after processing the keyboard events already retained upstream. */
+struct text_input_checkpoint_request {
+	struct text_input_request_header header;
+};
+
+/* The sequence ends on a frame boundary; composition IDs at or below the cutoff predate it. */
+struct text_input_checkpoint_response {
+	uint64_t sequence;
+	uint64_t composition_id;
 };

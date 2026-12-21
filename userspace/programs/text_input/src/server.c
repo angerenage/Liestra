@@ -104,6 +104,42 @@ static bool dispatch_acquire_signal(struct text_input* input, const struct cap_r
 	return false;
 }
 
+struct checkpoint_argument {
+	struct text_input* input;
+	cap_call_id_t call_id;
+};
+
+static void checkpoint_thread(void* opaque) {
+	const struct checkpoint_argument* argument = opaque;
+	struct text_input_checkpoint_response response;
+	syscall_status_t status = text_input_get_checkpoint(argument->input, &response);
+	__atomic_clear(&argument->input->checkpoint_busy, __ATOMIC_RELEASE);
+	(void)channel_reply(argument->call_id,
+			status == SYSCALL_STATUS_OK ? &response : NULL,
+			status == SYSCALL_STATUS_OK ? sizeof(response) : 0u,
+			status);
+	thread_exit(0u);
+}
+
+static bool dispatch_checkpoint(struct text_input* input, const struct cap_request* call) {
+	if (call->request_size != sizeof(struct text_input_checkpoint_request) ||
+			call->response_capacity < sizeof(struct text_input_checkpoint_response))
+		return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
+	if (__atomic_load_n(&input->translation_locked, __ATOMIC_ACQUIRE) ||
+			__atomic_test_and_set(&input->checkpoint_busy, __ATOMIC_ACQUIRE))
+		return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
+	const struct checkpoint_argument argument = {.input = input, .call_id = call->call_id};
+	syscall_status_t status = process_spawn_detached_thread(input->self_cap,
+			(uintptr_t)checkpoint_thread,
+			&argument,
+			sizeof(argument),
+			"text checkpoint",
+			sizeof("text checkpoint"));
+	if (status == SYSCALL_STATUS_OK) return true;
+	__atomic_clear(&input->checkpoint_busy, __ATOMIC_RELEASE);
+	return reply(call, NULL, 0u, status);
+}
+
 static bool dispatch(
 		struct text_input* input, const struct cap_request* call, const void* request_data, void* response_buffer) {
 	struct text_input_request_header header;
@@ -120,6 +156,8 @@ static bool dispatch(
 		return dispatch_read_events(input, call, request_data, response_buffer);
 	case TEXT_INPUT_OP_ACQUIRE_EVENT_SIGNAL:
 		return dispatch_acquire_signal(input, call);
+	case TEXT_INPUT_OP_CHECKPOINT:
+		return dispatch_checkpoint(input, call);
 	default:
 		return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 	}

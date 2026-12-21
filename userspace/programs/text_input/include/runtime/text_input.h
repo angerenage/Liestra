@@ -23,6 +23,9 @@ struct registry_call_result text_input_acquire(struct registry_service_handle* o
 /* Read the text-input service's limits and retained-stream cursors. */
 syscall_status_t text_input_get_info(cap_id_t text_input_cap, struct text_input_get_info_response* out_info);
 
+/* Obtain a non-consuming stream and composition cutoff. */
+syscall_status_t text_input_checkpoint(cap_id_t text_input_cap, struct text_input_checkpoint_response* out_checkpoint);
+
 /* Read complete text-input frames newer than after_sequence. */
 syscall_status_t text_input_read_events(cap_id_t text_input_cap, uint64_t after_sequence,
 		struct text_input_event* events, size_t capacity, struct text_input_event_page* out_page);

@@ -40,6 +40,12 @@ Input-manager and keyboard reads can end inside a frame when the requested count
 
 Sequence and frame exhaustion is treated as a fatal internal failure. Counters are nonzero and are not reset during a service process lifetime.
 
+## Input checkpoints
+
+The manager, keyboard controller, and text service each provide a checkpoint operation. The manager samples and processes the retained prefix of each active provider, the keyboard controller processes the resulting manager prefix and the text service processes the resulting keyboard prefix. Each reports its own sequence at a complete-frame boundary. The text checkpoint also reports the highest composition ID allocated so a consumer can reject later frames that finish an older composition.
+
+A checkpoint does not remove records or move another consumer's cursor. A busy service, an unstable topology, or a failed upstream connection can make the operation unavailable. Consumers must then reconnect and obtain a fresh checkpoint before relying on its cutoff.
+
 ## Topology snapshots
 
 Input-manager sources and keyboards use monotonically increasing topology generations. A client first reads metadata, then supplies that exact generation to enumeration and descriptor calls. A concurrent add or removal changes the generation and makes the old request unavailable.

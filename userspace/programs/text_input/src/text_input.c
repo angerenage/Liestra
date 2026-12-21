@@ -66,6 +66,17 @@ void text_input_unlock(struct text_input* input) {
 	__atomic_clear(&input->locked, __ATOMIC_RELEASE);
 }
 
+static void translation_lock(struct text_input* input) {
+	while (__atomic_test_and_set(&input->translation_locked, __ATOMIC_ACQUIRE)) __asm__ volatile("" ::: "memory");
+}
+
+static void translation_unlock(struct text_input* input) {
+	__atomic_clear(&input->translation_locked, __ATOMIC_RELEASE);
+}
+
+static bool publish_actions_locked(
+		struct text_input* input, const struct text_input_action* actions, size_t action_count);
+
 static uint64_t timestamp_now(void) {
 	uint64_t timestamp_ns = 0u;
 	(void)monotonic_time_ns(&timestamp_ns);
@@ -110,6 +121,7 @@ enum service_result {
 
 enum drain_result {
 	DRAIN_RESULT_IDLE,
+	DRAIN_RESULT_MORE,
 	DRAIN_RESULT_RECONNECT,
 	DRAIN_RESULT_FAILED,
 };
@@ -330,14 +342,14 @@ static bool translate_key(struct text_input* input, const struct keyboard_event*
 			.source_id = keyboard->source_id,
 			.composition_id = keyboard->composition_id,
 		};
-		if (!text_input_publish_actions(input, actions, 2u)) return false;
+		if (!publish_actions_locked(input, actions, 2u)) return false;
 		keyboard->composition_id = 0u;
 		keyboard->context_size = 0u;
 		return true;
 	}
-	if (event->action == KEYBOARD_KEY_ACTION_RELEASED) return text_input_publish_actions(input, actions, 1u);
+	if (event->action == KEYBOARD_KEY_ACTION_RELEASED) return publish_actions_locked(input, actions, 1u);
 	const char* output = text_layout_map(&input->layout, event->key, event->modifiers, event->locks);
-	if (output == NULL) return text_input_publish_actions(input, actions, 1u);
+	if (output == NULL) return publish_actions_locked(input, actions, 1u);
 	uint8_t* committed = NULL;
 	size_t committed_size;
 	uint8_t next_context[TEXT_LAYOUT_CONTEXT_CAPACITY];
@@ -365,7 +377,7 @@ static bool translate_key(struct text_input* input, const struct keyboard_event*
 			.selection_start = (uint32_t)next_context_size,
 			.selection_end = (uint32_t)next_context_size,
 		};
-		if (!text_input_publish_actions(input, actions, 2u)) return false;
+		if (!publish_actions_locked(input, actions, 2u)) return false;
 		memcpy(keyboard->context, next_context, next_context_size);
 		keyboard->context_size = next_context_size;
 		return true;
@@ -391,7 +403,7 @@ static bool translate_key(struct text_input* input, const struct keyboard_event*
 		.text = committed,
 		.text_size = committed_size,
 	};
-	bool success = text_input_publish_actions(input, actions, action_count);
+	bool success = publish_actions_locked(input, actions, action_count);
 	if (success) {
 		keyboard->composition_id = 0u;
 		keyboard->context_size = 0u;
@@ -406,7 +418,7 @@ static bool publish_reset(struct text_input* input, uint64_t source_id, uint64_t
 		.timestamp_ns = timestamp_ns,
 		.source_id = source_id,
 	};
-	return text_input_publish_actions(input, &action, 1u);
+	return publish_actions_locked(input, &action, 1u);
 }
 
 static bool handle_event(struct text_input* input, const struct keyboard_event* event) {
@@ -438,8 +450,9 @@ static bool handle_event(struct text_input* input, const struct keyboard_event* 
 	}
 }
 
-static enum drain_result drain_events(struct text_input* input) {
+static enum drain_result drain_events(struct text_input* input, bool bounded, uint64_t through) {
 	for (;;) {
+		if (bounded && input->keyboard_cursor >= through) return DRAIN_RESULT_IDLE;
 		struct keyboard_event_page page;
 		syscall_status_t status = keyboard_read_events(input->keyboard_cap,
 				input->keyboard_cursor,
@@ -455,19 +468,50 @@ static enum drain_result drain_events(struct text_input* input) {
 			clear_keyboards(input);
 			if (!withdraw_service(input)) return DRAIN_RESULT_FAILED;
 			printf("text input: keyboard history gap; discarded composition state\n");
+			if (bounded && page.oldest_sequence > through) {
+				input->keyboard_cursor = page.oldest_sequence - 1u;
+				return DRAIN_RESULT_IDLE;
+			}
 		}
-		for (size_t i = 0u; i < page.returned; i++)
+		for (size_t i = 0u; i < page.returned; i++) {
+			if (bounded && input->keyboard_events[i].sequence > through) return DRAIN_RESULT_IDLE;
 			if (!handle_event(input, &input->keyboard_events[i])) return DRAIN_RESULT_FAILED;
-		input->keyboard_cursor = input->keyboard_events[page.returned - 1u].sequence;
+			input->keyboard_cursor = input->keyboard_events[i].sequence;
+		}
+		if (!bounded) return input->keyboard_cursor < page.newest_sequence ? DRAIN_RESULT_MORE : DRAIN_RESULT_IDLE;
 	}
 }
 
-static enum service_result consume_service(struct text_input* input) {
+syscall_status_t text_input_get_checkpoint(struct text_input* input, struct text_input_checkpoint_response* out) {
+	if (input == NULL || out == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
+	translation_lock(input);
+	if (input->keyboard_cap != CAP_ID_INVALID) {
+		uint64_t sequence;
+		syscall_status_t status = keyboard_checkpoint(input->keyboard_cap, &sequence);
+		if (status != SYSCALL_STATUS_OK || sequence < input->keyboard_cursor ||
+				drain_events(input, true, sequence) != DRAIN_RESULT_IDLE || input->keyboard_cursor < sequence) {
+			translation_unlock(input);
+			return SYSCALL_STATUS_UNAVAILABLE;
+		}
+	}
+	text_input_lock(input);
+	*out = (struct text_input_checkpoint_response){
+		.sequence = input->next_sequence - 1u,
+		.composition_id = input->next_composition_id - 1u,
+	};
+	text_input_unlock(input);
+	translation_unlock(input);
+	return SYSCALL_STATUS_OK;
+}
+
+static enum service_result consume_service(struct text_input* input, cap_id_t keyboard_cap) {
 	struct keyboard_get_info_response info;
+	translation_lock(input);
+	input->keyboard_cap = keyboard_cap;
 	syscall_status_t status = keyboard_get_info(input->keyboard_cap, &info);
-	if (status != SYSCALL_STATUS_OK) return SERVICE_RESULT_RECONNECT;
+	if (status != SYSCALL_STATUS_OK) goto reconnect;
 	status = keyboard_acquire_event_signal(input->keyboard_cap, &input->keyboard_signal_cap);
-	if (status != SYSCALL_STATUS_OK) return SERVICE_RESULT_RECONNECT;
+	if (status != SYSCALL_STATUS_OK) goto reconnect;
 	uint64_t offset = 0u;
 	while (offset < info.keyboard_count) {
 		struct keyboard_info keyboards[TEXT_INPUT_KEYBOARD_PAGE_SIZE];
@@ -480,32 +524,42 @@ static enum service_result consume_service(struct text_input* input) {
 				TEXT_INPUT_KEYBOARD_PAGE_SIZE,
 				&returned,
 				&total);
-		if (status != SYSCALL_STATUS_OK || total != info.keyboard_count || returned == 0u)
-			return SERVICE_RESULT_RECONNECT;
+		if (status != SYSCALL_STATUS_OK || total != info.keyboard_count || returned == 0u) goto reconnect;
 		for (size_t i = 0u; i < returned; i++) {
 			if (find_keyboard(input, keyboards[i].id) != NULL || ensure_keyboard(input, keyboards[i].id) == NULL)
-				return SERVICE_RESULT_FAILED;
+				goto failed;
 			RUNTIME_DEBUG_LOG("text input: attached keyboard %llu\n", (unsigned long long)keyboards[i].id);
 		}
 		offset += returned;
 	}
 	input->keyboard_cursor = info.newest_sequence;
 	RUNTIME_DEBUG_LOG("text input: connected to keyboard controller with %s layout\n", input->layout.locale);
-	if (input->keyboards != NULL && !advertise(input)) return SERVICE_RESULT_FAILED;
-	if (input->keyboards == NULL && !withdraw_service(input)) return SERVICE_RESULT_FAILED;
+	if (input->keyboards != NULL && !advertise(input)) goto failed;
+	if (input->keyboards == NULL && !withdraw_service(input)) goto failed;
+	translation_unlock(input);
 	for (;;) {
-		enum drain_result result = drain_events(input);
+		translation_lock(input);
+		enum drain_result result = drain_events(input, false, 0u);
+		translation_unlock(input);
 		if (result == DRAIN_RESULT_FAILED) return SERVICE_RESULT_FAILED;
 		if (result == DRAIN_RESULT_RECONNECT) return SERVICE_RESULT_RECONNECT;
+		if (result == DRAIN_RESULT_MORE) continue;
 		struct signal_message message;
 		do status = signal_wait(input->keyboard_signal_cap, &message);
 		while (status == SYSCALL_STATUS_INTERRUPTED);
 		if (status != SYSCALL_STATUS_OK) return SERVICE_RESULT_RECONNECT;
 	}
+reconnect:
+	translation_unlock(input);
+	return SERVICE_RESULT_RECONNECT;
+failed:
+	translation_unlock(input);
+	return SERVICE_RESULT_FAILED;
 }
 
 static bool disconnect(struct text_input* input) {
 	bool success = true;
+	translation_lock(input);
 	uint64_t timestamp_ns = timestamp_now();
 	for (struct keyboard_text_state* keyboard = input->keyboards; keyboard != NULL; keyboard = keyboard->next)
 		if (!publish_reset(input, keyboard->source_id, timestamp_ns)) success = false;
@@ -516,6 +570,7 @@ static bool disconnect(struct text_input* input) {
 	input->keyboard_cap = CAP_ID_INVALID;
 	input->keyboard_cursor = 0u;
 	clear_keyboards(input);
+	translation_unlock(input);
 	return success;
 }
 
@@ -538,8 +593,7 @@ int text_input_run(struct text_input* input) {
 			return 1;
 		}
 		waiting_logged = false;
-		input->keyboard_cap = handle.capability;
-		enum service_result service = consume_service(input);
+		enum service_result service = consume_service(input, handle.capability);
 		if (!disconnect(input)) return 1;
 		if (service == SERVICE_RESULT_FAILED) return 1;
 		RUNTIME_DEBUG_LOG("text input: lost keyboard controller; reconnecting\n");
@@ -549,13 +603,11 @@ int text_input_run(struct text_input* input) {
 
 static bool notify_consumers(struct text_input* input) {
 	struct signal_send_response response;
-	return signal_send(input->event_signal_cap,
-				   input->next_sequence - 1u,
-				   0u,
-				   0u,
-				   0u,
-				   SIGNAL_SEND_FLAG_COALESCE,
-				   &response) == SYSCALL_STATUS_OK;
+	text_input_lock(input);
+	uint64_t newest = input->next_sequence - 1u;
+	text_input_unlock(input);
+	return signal_send(input->event_signal_cap, newest, 0u, 0u, 0u, SIGNAL_SEND_FLAG_COALESCE, &response) ==
+	       SYSCALL_STATUS_OK;
 }
 
 static bool utf8_valid(const uint8_t* text, size_t size) {
@@ -615,7 +667,7 @@ static size_t utf8_chunk_size(const uint8_t* text, size_t remaining) {
 	return size;
 }
 
-bool text_input_publish_actions(
+static bool publish_actions_locked(
 		struct text_input* input, const struct text_input_action* actions, size_t action_count) {
 	if (input == NULL || actions == NULL || action_count == 0u) return false;
 	size_t event_count = 0u;
@@ -670,14 +722,27 @@ bool text_input_publish_actions(
 	return success && notify_consumers(input);
 }
 
+bool text_input_publish_actions(
+		struct text_input* input, const struct text_input_action* actions, size_t action_count) {
+	if (input == NULL) return false;
+	translation_lock(input);
+	bool success = publish_actions_locked(input, actions, action_count);
+	translation_unlock(input);
+	return success;
+}
+
 uint64_t text_input_allocate_source_id(struct text_input* input) {
 	if (input == NULL || input->next_source_id == 0u) return 0u;
 	return input->next_source_id++;
 }
 
 uint64_t text_input_allocate_composition_id(struct text_input* input) {
-	if (input == NULL || input->next_composition_id == 0u) return 0u;
-	return input->next_composition_id++;
+	if (input == NULL) return 0u;
+	text_input_lock(input);
+	uint64_t id = input->next_composition_id;
+	if (id != 0u) input->next_composition_id++;
+	text_input_unlock(input);
+	return id;
 }
 
 static void initialize_invalid_capabilities(struct text_input* input) {
