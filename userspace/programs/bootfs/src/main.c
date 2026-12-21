@@ -418,6 +418,7 @@ static bool advertise_bootfs(void) {
 		.namespace_path = FILESYSTEM_NAMESPACE,
 		.protocol = FILESYSTEM_PROTOCOL_NAME,
 		.major = FILESYSTEM_PROTOCOL_VERSION_MAJOR,
+		.minor = FILESYSTEM_PROTOCOL_VERSION_MINOR,
 		.service = BOOTFS_SERVICE_NAME,
 	};
 	struct registry_call_result result;
@@ -435,8 +436,7 @@ static bool advertise_bootfs(void) {
 	status = cap_publish(
 			bootfs_endpoint, BOOTFS_ROOT_OBJECT_ID, self.pid, BOOTFS_SOURCE_RIGHTS, CAP_ID_INVALID, &bootfs_root_cap);
 	if (status != SYSCALL_STATUS_OK) return false;
-	result = registry_advertise_in_context(
-			mount_context, &selector, FILESYSTEM_PROTOCOL_VERSION_MINOR, bootfs_root_cap, BOOTFS_CLIENT_RIGHTS);
+	result = registry_advertise_in_context(mount_context, &selector, bootfs_root_cap, BOOTFS_CLIENT_RIGHTS);
 	return result.status == REGISTRY_STATUS_OK && result.transport_status == SYSCALL_STATUS_OK;
 }
 

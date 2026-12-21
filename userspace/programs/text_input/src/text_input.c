@@ -27,16 +27,14 @@ static const struct registry_service_selector text_input_selector = {
 	.namespace_path = TEXT_INPUT_NAMESPACE,
 	.protocol = TEXT_INPUT_PROTOCOL_NAME,
 	.major = TEXT_INPUT_PROTOCOL_VERSION_MAJOR,
+	.minor = TEXT_INPUT_PROTOCOL_VERSION_MINOR,
 	.service = TEXT_INPUT_SERVICE_NAME,
 };
 
 static bool advertise(struct text_input* input) {
 	if (input->advertised) return true;
-	struct registry_call_result result = registry_advertise_in_context(context_get_capability(),
-			&text_input_selector,
-			TEXT_INPUT_PROTOCOL_VERSION_MINOR,
-			input->service_cap,
-			TEXT_INPUT_CLIENT_RIGHTS);
+	struct registry_call_result result = registry_advertise_in_context(
+			context_get_capability(), &text_input_selector, input->service_cap, TEXT_INPUT_CLIENT_RIGHTS);
 	if (result.transport_status != SYSCALL_STATUS_OK || result.status != REGISTRY_STATUS_OK) return false;
 	input->advertised = true;
 	printf("text input: advertised %s/%s@%u.%u/%s\n",

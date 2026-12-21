@@ -11,7 +11,6 @@
 
 struct registry_advertisement {
 	struct registry_service_selector selector;
-	uint32_t minor;
 	process_id_t owner;
 	cap_id_t capability;
 	uint64_t liveness_object_id;
@@ -183,7 +182,7 @@ static bool query_matches_protocol(
 }
 
 static bool query_matches(const struct registry_protocol_query* query, const struct registry_advertisement* ad) {
-	return query_matches_protocol(query, ad) && ad->minor >= query->minor;
+	return query_matches_protocol(query, ad) && ad->selector.minor >= query->minor;
 }
 
 static int scope_compare(const struct registry_scope_key* left, const struct registry_scope_key* right) {
@@ -251,7 +250,7 @@ static bool advertisement_visible(const struct registry_advertisement* ad, const
 
 static bool advertisement_same(const struct registry_advertisement* ad, uint32_t minor, cap_id_t capability,
 		cap_rights_t registry_rights, cap_rights_t rights, cap_id_t publication) {
-	return ad->minor == minor && ad->capability == capability && ad->client_rights == rights &&
+	return ad->selector.minor == minor && ad->capability == capability && ad->client_rights == rights &&
 	       ad->registry_rights == registry_rights && ad->publication == publication;
 }
 
@@ -339,7 +338,7 @@ static void prune_dead_advertisements(void) {
 
 enum registry_status registry_state_advertise_prepare(process_id_t registry_pid, process_id_t owner,
 		cap_id_t publication, const struct registry_scope_key* scope, const struct registry_service_selector* selector,
-		uint32_t minor, cap_id_t factory, cap_rights_t registry_rights, cap_rights_t client_rights,
+		cap_id_t factory, cap_rights_t registry_rights, cap_rights_t client_rights,
 		struct registry_advertise_transaction** out_transaction) {
 	struct registry_advertisement** cursor;
 	struct registry_advertise_transaction* transaction;
@@ -366,7 +365,7 @@ enum registry_status registry_state_advertise_prepare(process_id_t registry_pid,
 	if (*cursor != NULL && advertisement_compare(*cursor, selector, scope) == 0) {
 		current = *cursor;
 		if (current->owner != owner) return REGISTRY_STATUS_CONFLICT;
-		if (advertisement_same(current, minor, factory, registry_rights, client_rights, publication))
+		if (advertisement_same(current, selector->minor, factory, registry_rights, client_rights, publication))
 			return REGISTRY_STATUS_OK;
 	}
 	transaction = malloc(sizeof(*transaction));
@@ -382,7 +381,6 @@ enum registry_status registry_state_advertise_prepare(process_id_t registry_pid,
 				registry_pid, publication, &replacement->authority_object_id, &replacement->authority_guard))
 		goto failed;
 	replacement->selector = *selector;
-	replacement->minor = minor;
 	replacement->owner = owner;
 	replacement->capability = factory;
 	replacement->publication = publication;
@@ -469,7 +467,6 @@ void registry_state_withdraw_finish(struct registry_withdraw_transaction* transa
 static void fill_service_info(const struct registry_advertisement* ad, struct registry_service_info* info) {
 	*info = (struct registry_service_info){
 		.selector = ad->selector,
-		.minor = ad->minor,
 		.rights = ad->client_rights,
 	};
 }
@@ -604,7 +601,7 @@ enum registry_status registry_state_browse(const struct registry_view* view, con
 			if (ad->selector.namespace_path[namespace_length] == '\0') {
 				candidate.kind = REGISTRY_BROWSE_PROTOCOL;
 				candidate.major = ad->selector.major;
-				candidate.minor = ad->minor;
+				candidate.minor = ad->selector.minor;
 				(void)strlcpy(candidate.name, ad->selector.protocol, sizeof(candidate.name));
 				status = browse_add(&values, &count, &capacity, &candidate);
 				if (status != REGISTRY_STATUS_OK) break;

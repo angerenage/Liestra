@@ -238,10 +238,9 @@ syscall_status_t display_read(void* data, size_t size, size_t* out) {
 	return SYSCALL_STATUS_FAILED;
 }
 
-struct registry_call_result registry_advertise_with_rights(const struct registry_service_selector* selector,
-		uint32_t minor, cap_id_t cap, cap_rights_t registry, cap_rights_t client) {
+struct registry_call_result registry_advertise_with_rights(
+		const struct registry_service_selector* selector, cap_id_t cap, cap_rights_t registry, cap_rights_t client) {
 	(void)selector;
-	(void)minor;
 	(void)cap;
 	(void)registry;
 	(void)client;

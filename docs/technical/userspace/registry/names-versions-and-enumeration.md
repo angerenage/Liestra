@@ -1,6 +1,6 @@
 # Registry names, versions, and enumeration
 
-`struct registry_service_selector` identifies one advertisement. Its identity fields are namespace path, protocol name, major version, and service name. Minor version, capability, owner, and rights are mutable advertisement data rather than identity fields.
+`struct registry_service_selector` carries the namespace path, protocol name, major and minor versions, and service name. The identity consists of the namespace, protocol, major version, and service name. The minor version is mutable advertisement data rather than part of the identity, as are the capability, owner, and rights. Withdrawal ignores the selector's minor version.
 
 ## Name validation
 
@@ -19,7 +19,7 @@ The fixed-size request fields must contain a terminating null byte within their 
 
 `query_matches()` requires an exact namespace, protocol name, and major version. The advertised minor version must be greater than or equal to the requested minor version.
 
-There is one live advertisement for each complete selector, so a named query selects at most one record. The registry does not negotiate a minor version, choose among several compatible revisions of the same selector, or inspect protocol payload compatibility. The protocol's evolution rules remain a contract between providers and clients.
+There is one live advertisement for each identity in a scope, so a named query selects at most one visible record. Changing the minor version replaces the existing advertisement. The registry does not negotiate a minor version, choose among several compatible revisions of the same identity, or inspect protocol payload compatibility. The protocol's evolution rules remain a contract between providers and clients.
 
 For example, a query for namespace `devices` and protocol `input` at major 1 minor 0 matches a named major 1 advertisement at minor 0 or later. It does not match major 2 or another namespace. The actual constants for input, filesystems, loaders, terminals, and other services live in their protocol headers under `userspace/include/protocol/` or the providing program's `include/protocol/` directory.
 
@@ -27,7 +27,7 @@ For example, a query for namespace `devices` and protocol `input` at major 1 min
 
 Advertisements form a singly linked list sorted by namespace, protocol, major version, then service name. `registry_state_enumerate()` makes two passes over that list. The first computes the compatible total. The second returns the requested offset and size page as `registry_service_info` records.
 
-Each result contains the selector, advertised minor version, and client-rights mask. It does not contain the owner PID or a service capability. `registry_acquire()` is required for those.
+Each result contains the selector, including the advertised minor version, and the client-rights mask. It does not contain the owner PID or a service capability. `registry_acquire()` is required for those.
 
 Enumeration is not a snapshot. An advertisement can change between page calls. `enumerate_sources()` in `userspace/programs/input_manager/src/input_manager.c` handles this by comparing the total on every page and retrying an unstable traversal up to three times.
 

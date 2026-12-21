@@ -56,7 +56,7 @@ enum registry_status registry_scope_resolve(cap_id_t self, cap_id_t provider, pr
 /* Prepare an advertisement change without publishing it before reply acknowledgement. */
 enum registry_status registry_state_advertise_prepare(process_id_t registry_pid, process_id_t owner,
 		cap_id_t publication, const struct registry_scope_key* scope, const struct registry_service_selector* selector,
-		uint32_t minor, cap_id_t factory, cap_rights_t registry_rights, cap_rights_t client_rights,
+		cap_id_t factory, cap_rights_t registry_rights, cap_rights_t client_rights,
 		struct registry_advertise_transaction** out_transaction);
 
 /* Commit an acknowledged advertisement change or discard it after reply rejection. */

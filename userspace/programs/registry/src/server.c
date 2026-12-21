@@ -137,7 +137,6 @@ static bool dispatch_request(const struct cap_request* request, const void* data
 					local ? advertise->authority : request->cap_id,
 					&scope,
 					&advertise->selector,
-					advertise->minor,
 					advertise->factory,
 					advertise->registry_rights,
 					advertise->client_rights,

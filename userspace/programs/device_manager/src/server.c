@@ -662,15 +662,13 @@ bool device_server_advertise(struct device_server* server) {
 		.namespace_path = DEVICE_MANAGER_NAMESPACE,
 		.protocol = DEVICE_MANAGER_PROTOCOL_NAME,
 		.major = DEVICE_MANAGER_PROTOCOL_VERSION_MAJOR,
+		.minor = DEVICE_MANAGER_PROTOCOL_VERSION_MINOR,
 		.service = DEVICE_MANAGER_SERVICE_NAME,
 	};
 	struct registry_call_result result;
 	if (server == NULL || server->service_cap == CAP_ID_INVALID || server->service_advertised) return false;
-	result = registry_advertise_with_rights(&selector,
-			DEVICE_MANAGER_PROTOCOL_VERSION_MINOR,
-			server->service_cap,
-			DEVICE_MANAGER_CONTROL_RIGHTS | CAP_DELEGATE,
-			DEVICE_MANAGER_CLIENT_RIGHTS);
+	result = registry_advertise_with_rights(
+			&selector, server->service_cap, DEVICE_MANAGER_CONTROL_RIGHTS | CAP_DELEGATE, DEVICE_MANAGER_CLIENT_RIGHTS);
 	if (result.transport_status != SYSCALL_STATUS_OK || result.status != REGISTRY_STATUS_OK) return false;
 	server->service_advertised = true;
 	return true;

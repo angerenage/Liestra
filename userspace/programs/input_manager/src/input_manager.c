@@ -46,6 +46,7 @@ static const struct registry_service_selector manager_selector = {
 	.namespace_path = INPUT_MANAGER_NAMESPACE,
 	.protocol = INPUT_MANAGER_PROTOCOL_NAME,
 	.major = INPUT_MANAGER_PROTOCOL_VERSION_MAJOR,
+	.minor = INPUT_MANAGER_PROTOCOL_VERSION_MINOR,
 	.service = INPUT_MANAGER_SERVICE_NAME,
 };
 
@@ -180,7 +181,7 @@ static bool selector_equal(
 }
 
 static bool service_equal(const struct registry_service_info* left, const struct registry_service_info* right) {
-	return selector_equal(&left->selector, &right->selector) && left->minor == right->minor &&
+	return selector_equal(&left->selector, &right->selector) && left->selector.minor == right->selector.minor &&
 	       left->rights == right->rights;
 }
 
@@ -829,11 +830,8 @@ bool input_manager_initialize(struct input_manager* manager) {
 				&manager->service_cap);
 	if (status == SYSCALL_STATUS_OK && !input_manager_server_start(manager)) status = SYSCALL_STATUS_FAILED;
 	if (status == SYSCALL_STATUS_OK) {
-		struct registry_call_result result = registry_advertise_in_context(context_get_capability(),
-				&manager_selector,
-				INPUT_MANAGER_PROTOCOL_VERSION_MINOR,
-				manager->service_cap,
-				INPUT_MANAGER_CLIENT_RIGHTS);
+		struct registry_call_result result = registry_advertise_in_context(
+				context_get_capability(), &manager_selector, manager->service_cap, INPUT_MANAGER_CLIENT_RIGHTS);
 		if (result.transport_status != SYSCALL_STATUS_OK || result.status != REGISTRY_STATUS_OK)
 			status = SYSCALL_STATUS_FAILED;
 	}

@@ -48,6 +48,7 @@ static const struct registry_service_selector keyboard_selector = {
 	.namespace_path = KEYBOARD_NAMESPACE,
 	.protocol = KEYBOARD_PROTOCOL_NAME,
 	.major = KEYBOARD_PROTOCOL_VERSION_MAJOR,
+	.minor = KEYBOARD_PROTOCOL_VERSION_MINOR,
 	.service = KEYBOARD_SERVICE_NAME,
 };
 
@@ -920,11 +921,8 @@ bool keyboard_controller_initialize(struct keyboard_controller* controller) {
 				&controller->service_cap);
 	if (status == SYSCALL_STATUS_OK && !keyboard_controller_server_start(controller)) status = SYSCALL_STATUS_FAILED;
 	if (status == SYSCALL_STATUS_OK) {
-		struct registry_call_result result = registry_advertise_in_context(context_get_capability(),
-				&keyboard_selector,
-				KEYBOARD_PROTOCOL_VERSION_MINOR,
-				controller->service_cap,
-				KEYBOARD_CLIENT_RIGHTS);
+		struct registry_call_result result = registry_advertise_in_context(
+				context_get_capability(), &keyboard_selector, controller->service_cap, KEYBOARD_CLIENT_RIGHTS);
 		if (result.transport_status != SYSCALL_STATUS_OK || result.status != REGISTRY_STATUS_OK)
 			status = SYSCALL_STATUS_FAILED;
 	}

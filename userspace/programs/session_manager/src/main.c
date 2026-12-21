@@ -37,6 +37,7 @@ static bool advertise(struct session_manager* manager) {
 		.namespace_path = SESSION_MANAGER_NAMESPACE,
 		.protocol = SESSION_MANAGER_PROTOCOL_NAME,
 		.major = 1u,
+		.minor = 0u,
 		.service = SESSION_MANAGER_SERVICE_NAME,
 	};
 
@@ -49,7 +50,7 @@ static bool advertise(struct session_manager* manager) {
 				&service) != SYSCALL_STATUS_OK)
 		return false;
 
-	struct registry_call_result result = registry_advertise(&selector, 0u, service, SESSION_MANAGER_CLIENT_RIGHTS);
+	struct registry_call_result result = registry_advertise(&selector, service, SESSION_MANAGER_CLIENT_RIGHTS);
 	if (result.status != REGISTRY_STATUS_OK || result.transport_status != SYSCALL_STATUS_OK) {
 		(void)cap_revoke(service, 0u);
 		return false;

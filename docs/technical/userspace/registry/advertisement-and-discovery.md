@@ -1,6 +1,6 @@
 # Advertisement and service discovery
 
-All advertisements reference factories, never a service grant to be distributed directly. Each record stores the selector and minor revision, authenticated owner, scope, factory grant, public and maximum grant masks, an owner-liveness object and a publication guard. The factory grant is a live direct delegation from the advertiser with `REGISTRY_FACTORY_RIGHTS` (`CAP_CALL | CAP_DELEGATE`). The registry does not call the factory during registration. The public mask plus `CAP_DELEGATE` must fit the maximum grant mask.
+All advertisements reference factories, never a service grant to be distributed directly. Each record stores the selector, authenticated owner, scope, factory grant, public and maximum grant masks, an owner-liveness object and a publication guard. The selector contains both the major and minor revision. The factory grant is a live direct delegation from the advertiser with `REGISTRY_FACTORY_RIGHTS` (`CAP_CALL | CAP_DELEGATE`). The registry does not call the factory during registration. The public mask plus `CAP_DELEGATE` must fit the maximum grant mask.
 
 Registration and withdrawal preserve the prepare/reply/commit boundary. A conflict at the same scope is owner-specific. A successful replacement drops the displaced factory grant and unpublishes its authority guard, without affecting already acquired services. The same [scope rules](contextual-discovery.md) apply to all operations.
 

@@ -75,12 +75,12 @@ struct registry_service_selector {
 	char namespace_path[REGISTRY_NAMESPACE_PATH_MAX + 1u];
 	char protocol[REGISTRY_NAME_MAX + 1u];
 	uint32_t major;
+	uint32_t minor;
 	char service[REGISTRY_NAME_MAX + 1u];
 };
 
 struct registry_service_info {
 	struct registry_service_selector selector;
-	uint32_t minor;
 	cap_rights_t rights;
 };
 

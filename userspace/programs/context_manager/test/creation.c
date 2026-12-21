@@ -156,9 +156,8 @@ syscall_status_t process_validate_delegated_capability(
 }
 
 struct registry_call_result registry_advertise(
-		const struct registry_service_selector* selector, uint32_t minor, cap_id_t cap, cap_rights_t rights) {
+		const struct registry_service_selector* selector, cap_id_t cap, cap_rights_t rights) {
 	(void)selector;
-	(void)minor;
 	(void)cap;
 	(void)rights;
 	return (struct registry_call_result){.status = REGISTRY_STATUS_DENIED};

@@ -122,6 +122,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 		.namespace_path = TIME_NAMESPACE,
 		.protocol = TIME_PROTOCOL_NAME,
 		.major = 1u,
+		.minor = 0u,
 		.service = TIME_SERVICE_NAME,
 	};
 	struct self_info self = {
@@ -146,7 +147,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 					TIME_CLIENT_RIGHTS | CAP_DELEGATE,
 					CAP_ID_INVALID,
 					&service.capability) != SYSCALL_STATUS_OK ||
-			registry_advertise(&selector, 0u, service.capability, TIME_CLIENT_RIGHTS).status != REGISTRY_STATUS_OK)
+			registry_advertise(&selector, service.capability, TIME_CLIENT_RIGHTS).status != REGISTRY_STATUS_OK)
 		return 1;
 	service.self = self.self_cap;
 	self.self_cap = CAP_ID_INVALID;

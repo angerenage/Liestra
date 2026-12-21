@@ -665,6 +665,7 @@ syscall_status_t hid_input_server_create(cap_id_t context, const char* service, 
 		.namespace_path = INPUT_NAMESPACE,
 		.protocol = INPUT_PROTOCOL_NAME,
 		.major = HID_INPUT_PROTOCOL_VERSION_MAJOR,
+		.minor = HID_INPUT_PROTOCOL_VERSION_MINOR,
 	};
 	(void)strlcpy(server->selector.service, service, sizeof(server->selector.service));
 
@@ -693,11 +694,8 @@ syscall_status_t hid_input_server_create(cap_id_t context, const char* service, 
 		if (status == SYSCALL_STATUS_OK && drop_status != SYSCALL_STATUS_OK) status = drop_status;
 	}
 	if (status == SYSCALL_STATUS_OK) {
-		struct registry_call_result result = registry_advertise_in_context(context,
-				&server->selector,
-				HID_INPUT_PROTOCOL_VERSION_MINOR,
-				server->service_cap,
-				INPUT_SERVICE_CLIENT_RIGHTS);
+		struct registry_call_result result = registry_advertise_in_context(
+				context, &server->selector, server->service_cap, INPUT_SERVICE_CLIENT_RIGHTS);
 		status = result.transport_status;
 		advertised = result.status == REGISTRY_STATUS_OK;
 		if (!advertised && status == SYSCALL_STATUS_OK) status = SYSCALL_STATUS_FAILED;

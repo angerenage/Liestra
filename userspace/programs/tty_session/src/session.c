@@ -1169,6 +1169,7 @@ static bool advertise_session(struct tty_session* session, process_id_t pid) {
 		.namespace_path = TTY_SESSION_NAMESPACE,
 		.protocol = TTY_SESSION_PROTOCOL_NAME,
 		.major = TTY_SESSION_PROTOCOL_VERSION_MAJOR,
+		.minor = TTY_SESSION_PROTOCOL_VERSION_MINOR,
 		.service = TTY_SESSION_SERVICE_NAME,
 	};
 	struct registry_call_result result;
@@ -1181,11 +1182,8 @@ static bool advertise_session(struct tty_session* session, process_id_t pid) {
 				CAP_ID_INVALID,
 				&session->service_cap) != SYSCALL_STATUS_OK)
 		return false;
-	result = registry_advertise_with_rights(&selector,
-			TTY_SESSION_PROTOCOL_VERSION_MINOR,
-			session->service_cap,
-			TTY_SESSION_CONTROL_RIGHTS | CAP_EXEC,
-			TTY_SESSION_CLIENT_RIGHTS);
+	result = registry_advertise_with_rights(
+			&selector, session->service_cap, TTY_SESSION_CONTROL_RIGHTS | CAP_EXEC, TTY_SESSION_CLIENT_RIGHTS);
 	return result.transport_status == SYSCALL_STATUS_OK && result.status == REGISTRY_STATUS_OK;
 }
 

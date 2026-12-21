@@ -139,7 +139,6 @@ static enum registry_status prepare(struct registry_advertise_transaction** out)
 			TEST_PUBLICATION,
 			&global,
 			&selector,
-			0u,
 			TEST_FACTORY,
 			CAP_CALL | CAP_DELEGATE,
 			CAP_CALL,
@@ -207,12 +206,13 @@ static const struct registry_scope_key environment = {
 
 static enum registry_status publish_scope(const struct registry_scope_key* scope, uint32_t minor) {
 	struct registry_advertise_transaction* transaction = NULL;
+	struct registry_service_selector versioned = selector;
+	versioned.minor = minor;
 	enum registry_status status = registry_state_advertise_prepare(TEST_REGISTRY_PID,
 			TEST_CALLER,
 			TEST_PUBLICATION,
 			scope,
-			&selector,
-			minor,
+			&versioned,
 			TEST_FACTORY,
 			REGISTRY_FACTORY_RIGHTS,
 			CAP_CALL,
@@ -254,7 +254,7 @@ Test(registry_publication, late_global_publication_hides_local_without_fallback)
 	q.minor = 1u;
 	cr_assert_eq(registry_state_select(TEST_REGISTRY_PID, &alice, &q, "default", &job), REGISTRY_STATUS_NOT_FOUND);
 	cr_assert_eq(registry_state_select(TEST_REGISTRY_PID, &other, &query, "default", &job), REGISTRY_STATUS_OK);
-	cr_assert_eq(job.info.minor, 0u);
+	cr_assert_eq(job.info.selector.minor, 0u);
 	cr_assert_eq(job.owner, TEST_CALLER);
 	cr_assert_eq(job.rights, CAP_CALL);
 }
@@ -273,4 +273,45 @@ Test(registry_publication, browsing_and_watches_do_not_expose_other_contexts) {
 	cr_assert_eq(total, 1u);
 	cr_assert_eq(publish_scope(&environment, 0u), REGISTRY_STATUS_OK);
 	cr_assert_eq(notifications, 2u);
+}
+
+Test(registry_publication, minor_revision_is_metadata_and_preserves_service_identity) {
+	uint64_t id, counter, returned, total;
+	struct registry_service_info entry;
+	struct registry_browse_entry browse_entry;
+	struct registry_factory_job job = {.target = TEST_CALLER};
+	struct registry_protocol_query newer = query;
+	struct registry_withdraw_transaction* withdrawal;
+
+	cr_assert(registry_state_initialize(TEST_ENDPOINT, TEST_SELF));
+	newer.minor = 3u;
+	cr_assert_eq(registry_state_watch(TEST_REGISTRY_PID, TEST_CALLER, &alice, &newer, 50u, 51u, &id, &counter),
+			REGISTRY_STATUS_OK);
+	cr_assert_eq(publish_scope(&global, 2u), REGISTRY_STATUS_OK);
+	cr_assert_eq(count_visible(&alice, 2u), 1u);
+	cr_assert_eq(count_visible(&alice, 3u), 0u);
+	cr_assert_eq(registry_state_select(TEST_REGISTRY_PID, &alice, &newer, "default", &job), REGISTRY_STATUS_NOT_FOUND);
+
+	cr_assert_eq(publish_scope(&global, 4u), REGISTRY_STATUS_OK);
+	cr_assert_eq(notifications, 3u); /* initial signal, insertion, and revision replacement */
+	cr_assert_eq(registry_state_enumerate(&alice, &newer, 0u, 1u, &entry, &returned, &total), REGISTRY_STATUS_OK);
+	cr_assert_eq(returned, 1u);
+	cr_assert_eq(total, 1u);
+	cr_assert_eq(entry.selector.major, 1u);
+	cr_assert_eq(entry.selector.minor, 4u);
+	cr_assert_eq(entry.rights, CAP_CALL);
+	cr_assert_eq(registry_state_select(TEST_REGISTRY_PID, &alice, &newer, "default", &job), REGISTRY_STATUS_OK);
+	cr_assert_eq(job.info.selector.major, 1u);
+	cr_assert_eq(job.info.selector.minor, 4u);
+	cr_assert_eq(registry_state_browse(&alice, "system", 0u, 1u, &browse_entry, &returned, &total), REGISTRY_STATUS_OK);
+	cr_assert_eq(total, 1u);
+	cr_assert_eq(returned, 1u);
+	cr_assert_eq(browse_entry.major, 1u);
+	cr_assert_eq(browse_entry.minor, 4u);
+
+	cr_assert(registry_state_contains(&selector));
+	cr_assert_eq(registry_state_withdraw_prepare(TEST_CALLER, &global, &selector, &withdrawal), REGISTRY_STATUS_OK);
+	registry_state_withdraw_finish(withdrawal, true);
+	cr_assert_eq(count_visible(&alice, 0u), 0u);
+	cr_assert_eq(notifications, 4u);
 }

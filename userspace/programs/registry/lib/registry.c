@@ -19,13 +19,12 @@ static cap_rights_t local_publication_rights(enum registry_scope scope) {
 /* The registry instance remains retained from PID resolution through delegation
  * and registration. The global authority is a call target, local ones are proofs. */
 static struct registry_call_result advertise_factory(cap_id_t registry, process_id_t pid, enum registry_scope scope,
-		cap_id_t authority, const struct registry_service_selector* selector, uint32_t minor, cap_id_t factory,
+		cap_id_t authority, const struct registry_service_selector* selector, cap_id_t factory,
 		cap_rights_t registry_rights, cap_rights_t client_rights) {
 	struct registry_advertise_request request = {
 		.header = {.op = REGISTRY_OP_ADVERTISE},
 		.scope = scope,
 		.selector = *selector,
-		.minor = minor,
 		.registry_rights = registry_rights,
 		.client_rights = client_rights,
 	};
@@ -50,8 +49,8 @@ static struct registry_call_result advertise_factory(cap_id_t registry, process_
 }
 
 struct registry_call_result registry_advertise_factory_in_scope(enum registry_scope scope, cap_id_t authority,
-		const struct registry_service_selector* selector, uint32_t minor, cap_id_t factory,
-		cap_rights_t registry_rights, cap_rights_t client_rights) {
+		const struct registry_service_selector* selector, cap_id_t factory, cap_rights_t registry_rights,
+		cap_rights_t client_rights) {
 	process_id_t pid;
 	cap_id_t registry;
 	if (selector == NULL || factory == CAP_ID_INVALID || client_rights == 0u ||
@@ -61,21 +60,19 @@ struct registry_call_result registry_advertise_factory_in_scope(enum registry_sc
 	if (authority == CAP_ID_INVALID) return local_error(REGISTRY_STATUS_DENIED, SYSCALL_STATUS_OK);
 	struct registry_call_result result = registry_get_pid(&pid, &registry);
 	if (result.status != REGISTRY_STATUS_OK) return result;
-	result = advertise_factory(
-			registry, pid, scope, authority, selector, minor, factory, registry_rights, client_rights);
+	result = advertise_factory(registry, pid, scope, authority, selector, factory, registry_rights, client_rights);
 	registry_use_end();
 	return result;
 }
 
-struct registry_call_result registry_advertise_factory(const struct registry_service_selector* selector, uint32_t minor,
+struct registry_call_result registry_advertise_factory(const struct registry_service_selector* selector,
 		cap_id_t factory, cap_rights_t registry_rights, cap_rights_t client_rights) {
 	return registry_advertise_factory_in_scope(
-			REGISTRY_SCOPE_CONTEXT, context_get_capability(), selector, minor, factory, registry_rights, client_rights);
+			REGISTRY_SCOPE_CONTEXT, context_get_capability(), selector, factory, registry_rights, client_rights);
 }
 
 struct registry_call_result registry_advertise_in_context(cap_id_t context,
-		const struct registry_service_selector* selector, uint32_t minor, cap_id_t service,
-		cap_rights_t client_rights) {
+		const struct registry_service_selector* selector, cap_id_t service, cap_rights_t client_rights) {
 	process_id_t pid;
 	cap_id_t registry, factory = CAP_ID_INVALID;
 	if (selector == NULL || context == CAP_ID_INVALID || service == CAP_ID_INVALID || client_rights == 0u)
@@ -86,7 +83,7 @@ struct registry_call_result registry_advertise_in_context(cap_id_t context,
 	syscall_status_t status = registry_static_factory_create(pid, service, rights, &factory);
 	if (status == SYSCALL_STATUS_OK) {
 		result = advertise_factory(
-				registry, pid, REGISTRY_SCOPE_CONTEXT, context, selector, minor, factory, rights, client_rights);
+				registry, pid, REGISTRY_SCOPE_CONTEXT, context, selector, factory, rights, client_rights);
 		(void)cap_drop(factory);
 	}
 	else result = local_error(REGISTRY_STATUS_RESOURCE_FAILURE, status);
@@ -95,8 +92,8 @@ struct registry_call_result registry_advertise_in_context(cap_id_t context,
 }
 
 struct registry_call_result registry_advertise_with_authority(cap_id_t publication,
-		const struct registry_service_selector* selector, uint32_t minor, cap_id_t service_capability,
-		cap_rights_t registry_rights, cap_rights_t client_rights) {
+		const struct registry_service_selector* selector, cap_id_t service_capability, cap_rights_t registry_rights,
+		cap_rights_t client_rights) {
 	process_id_t pid;
 	cap_id_t registry;
 	cap_id_t factory = CAP_ID_INVALID;
@@ -108,15 +105,8 @@ struct registry_call_result registry_advertise_with_authority(cap_id_t publicati
 	if (result.status != REGISTRY_STATUS_OK) return result;
 	syscall_status_t status = registry_static_factory_create(pid, service_capability, registry_rights, &factory);
 	if (status == SYSCALL_STATUS_OK) {
-		result = advertise_factory(registry,
-				pid,
-				REGISTRY_SCOPE_GLOBAL,
-				publication,
-				selector,
-				minor,
-				factory,
-				registry_rights,
-				client_rights);
+		result = advertise_factory(
+				registry, pid, REGISTRY_SCOPE_GLOBAL, publication, selector, factory, registry_rights, client_rights);
 		(void)cap_drop(factory);
 	}
 	else result = local_error(REGISTRY_STATUS_RESOURCE_FAILURE, status);
@@ -125,15 +115,14 @@ struct registry_call_result registry_advertise_with_authority(cap_id_t publicati
 }
 
 struct registry_call_result registry_advertise_with_rights(const struct registry_service_selector* selector,
-		uint32_t minor, cap_id_t service_capability, cap_rights_t registry_rights, cap_rights_t client_rights) {
+		cap_id_t service_capability, cap_rights_t registry_rights, cap_rights_t client_rights) {
 	return registry_advertise_with_authority(
-			registry_get_publication_capability(), selector, minor, service_capability, registry_rights, client_rights);
+			registry_get_publication_capability(), selector, service_capability, registry_rights, client_rights);
 }
 
-struct registry_call_result registry_advertise(const struct registry_service_selector* selector, uint32_t minor,
-		cap_id_t service_capability, cap_rights_t client_rights) {
-	return registry_advertise_with_rights(
-			selector, minor, service_capability, client_rights | CAP_DELEGATE, client_rights);
+struct registry_call_result registry_advertise(
+		const struct registry_service_selector* selector, cap_id_t service_capability, cap_rights_t client_rights) {
+	return registry_advertise_with_rights(selector, service_capability, client_rights | CAP_DELEGATE, client_rights);
 }
 
 struct registry_call_result registry_withdraw_in_scope(

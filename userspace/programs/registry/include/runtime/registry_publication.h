@@ -48,7 +48,6 @@ struct registry_advertise_request {
 	enum registry_scope scope;
 	cap_id_t authority;
 	struct registry_service_selector selector;
-	uint32_t minor;
 	cap_id_t factory;
 	cap_rights_t registry_rights;
 	cap_rights_t client_rights;
@@ -62,33 +61,32 @@ struct registry_withdraw_request {
 };
 
 /* Advertise a factory in the current context. */
-struct registry_call_result registry_advertise_factory(const struct registry_service_selector* selector, uint32_t minor,
+struct registry_call_result registry_advertise_factory(const struct registry_service_selector* selector,
 		cap_id_t factory, cap_rights_t registry_rights, cap_rights_t client_rights);
 
 /* Select an explicit Global, Environment or Context authority. */
 struct registry_call_result registry_advertise_factory_in_scope(enum registry_scope scope, cap_id_t authority,
-		const struct registry_service_selector* selector, uint32_t minor, cap_id_t factory,
-		cap_rights_t registry_rights, cap_rights_t client_rights);
+		const struct registry_service_selector* selector, cap_id_t factory, cap_rights_t registry_rights,
+		cap_rights_t client_rights);
 
 /* Advertise a fixed service in an explicit context. */
 struct registry_call_result registry_advertise_in_context(cap_id_t context,
-		const struct registry_service_selector* selector, uint32_t minor, cap_id_t service_capability,
-		cap_rights_t client_rights);
+		const struct registry_service_selector* selector, cap_id_t service_capability, cap_rights_t client_rights);
 
 /* Advertise a fixed global service through a library-provided factory. */
-struct registry_call_result registry_advertise(const struct registry_service_selector* selector, uint32_t minor,
-		cap_id_t service_capability, cap_rights_t client_rights);
+struct registry_call_result registry_advertise(
+		const struct registry_service_selector* selector, cap_id_t service_capability, cap_rights_t client_rights);
 
 /* Advertise a fixed global service with a broader mask for privileged grants. */
 struct registry_call_result registry_advertise_with_rights(const struct registry_service_selector* selector,
-		uint32_t minor, cap_id_t service_capability, cap_rights_t registry_rights, cap_rights_t client_rights);
+		cap_id_t service_capability, cap_rights_t registry_rights, cap_rights_t client_rights);
 
 /* Advertise a fixed global service through a factory using an explicit publication authority. */
 struct registry_call_result registry_advertise_with_authority(cap_id_t publication,
-		const struct registry_service_selector* selector, uint32_t minor, cap_id_t service_capability,
-		cap_rights_t registry_rights, cap_rights_t client_rights);
+		const struct registry_service_selector* selector, cap_id_t service_capability, cap_rights_t registry_rights,
+		cap_rights_t client_rights);
 
-/* Remove the calling process's advertisement using its installed publication authority. */
+/* Remove the calling process's advertisement, the selector's minor version is ignored. */
 struct registry_call_result registry_withdraw(const struct registry_service_selector* selector);
 
 /* Remove the calling process's advertisement using an explicit publication authority. */

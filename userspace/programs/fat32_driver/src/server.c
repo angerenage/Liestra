@@ -827,11 +827,12 @@ static bool advertise(struct fat32_server* server, cap_id_t device_cap, cap_id_t
 		.namespace_path = FILESYSTEM_NAMESPACE,
 		.protocol = FILESYSTEM_PROTOCOL_NAME,
 		.major = FAT32_FILESYSTEM_VERSION_MAJOR,
+		.minor = FAT32_FILESYSTEM_VERSION_MINOR,
 	};
 	struct registry_service_selector named = selector;
 	(void)strlcpy(named.service, server->service, sizeof(named.service));
-	struct registry_call_result result = registry_advertise_in_context(
-			mount_context, &named, FAT32_FILESYSTEM_VERSION_MINOR, server->root_cap, client_rights);
+	struct registry_call_result result =
+			registry_advertise_in_context(mount_context, &named, server->root_cap, client_rights);
 	return result.transport_status == SYSCALL_STATUS_OK && result.status == REGISTRY_STATUS_OK;
 }
 

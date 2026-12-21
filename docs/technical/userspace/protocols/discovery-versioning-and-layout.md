@@ -6,9 +6,9 @@ A protocol header defines message layouts and rights. The registry associates a 
 
 ## Registry identity
 
-`struct registry_service_selector` in `userspace/include/runtime/registry.h` identifies one advertisement by namespace path, protocol, major version, and service name. The advertisement separately records its minor version and client rights.
+`struct registry_service_selector` in `userspace/include/runtime/registry.h` carries the namespace path, protocol, major and minor versions, and service name. Namespace, protocol, major version, and service name identify an advertisement, the minor version is mutable advertisement data. Client rights are recorded separately.
 
-`struct registry_protocol_query` requests the same namespace and protocol with an exact major version and a minimum minor version. `compatible()` in `userspace/programs/registry/src/registry.c` accepts an advertisement when names and major match and the advertised minor is at least the requested minor.
+`struct registry_protocol_query` requests the same namespace and protocol with an exact major version and a minimum minor version. `query_matches()` in `userspace/programs/registry/src/registry.c` accepts an advertisement when names and major match and the advertised minor is at least the requested minor.
 
 The registry comparison does not inspect message structures. Binary compatibility is a provider and client responsibility. Current protocols are experimental and are normally advertised as version 1.0. The version policy is documented in [interface evolution and versioning](../../../development/interface-evolution.md).
 

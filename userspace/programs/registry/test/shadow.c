@@ -237,7 +237,7 @@ static enum registry_status advertise(
 	cap_id_t factory = make_grant(900u + next_grant, CAP_ID_INVALID, REGISTRY_FACTORY_RIGHTS);
 	struct registry_advertise_transaction* tx = NULL;
 	enum registry_status status = registry_state_advertise_prepare(
-			PID, CALLER, publication, scope, &s, 0u, factory, CAP_CALL | CAP_DELEGATE, CAP_CALL, &tx);
+			PID, CALLER, publication, scope, &s, factory, CAP_CALL | CAP_DELEGATE, CAP_CALL, &tx);
 	registry_state_advertise_finish(tx, status == REGISTRY_STATUS_OK);
 	return status;
 }

@@ -19,6 +19,7 @@ static const struct registry_service_selector manager_selector = {
 	.namespace_path = CONTEXT_MANAGER_NAMESPACE,
 	.protocol = CONTEXT_MANAGER_PROTOCOL_NAME,
 	.major = CONTEXT_MANAGER_PROTOCOL_VERSION_MAJOR,
+	.minor = CONTEXT_MANAGER_PROTOCOL_VERSION_MINOR,
 	.service = CONTEXT_MANAGER_SERVICE_NAME,
 };
 
@@ -188,8 +189,7 @@ syscall_status_t context_manager_advertise(struct context_manager* manager) {
 			CAP_ID_INVALID,
 			&service_cap);
 	if (status != SYSCALL_STATUS_OK) return status;
-	result = registry_advertise(
-			&manager_selector, CONTEXT_MANAGER_PROTOCOL_VERSION_MINOR, service_cap, CONTEXT_MANAGER_CLIENT_RIGHTS);
+	result = registry_advertise(&manager_selector, service_cap, CONTEXT_MANAGER_CLIENT_RIGHTS);
 	manager->advertised = result.status == REGISTRY_STATUS_OK && result.transport_status == SYSCALL_STATUS_OK;
 	if (!manager->advertised) {
 		/* Revoke rather than drop on failure: no delegated grant should survive. */

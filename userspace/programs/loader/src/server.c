@@ -277,6 +277,7 @@ static bool advertise_loader(void) {
 		.namespace_path = PROGRAM_LOADER_NAMESPACE,
 		.protocol = LOADER_PROTOCOL_NAME,
 		.major = LOADER_PROTOCOL_VERSION_MAJOR,
+		.minor = LOADER_PROTOCOL_VERSION_MINOR,
 		.service = LOADER_SERVICE_NAME,
 	};
 	struct self_info self = {
@@ -301,7 +302,7 @@ static bool advertise_loader(void) {
 			CAP_ID_INVALID,
 			&service_cap);
 	if (status != SYSCALL_STATUS_OK) goto cleanup;
-	result = registry_advertise(&selector, LOADER_PROTOCOL_VERSION_MINOR, service_cap, LOADER_V1_SERVICE_CAP_RIGHTS);
+	result = registry_advertise(&selector, service_cap, LOADER_V1_SERVICE_CAP_RIGHTS);
 	if (result.status == REGISTRY_STATUS_OK && result.transport_status == SYSCALL_STATUS_OK) {
 		loader_self_cap = self.self_cap;
 		self.self_cap = CAP_ID_INVALID;

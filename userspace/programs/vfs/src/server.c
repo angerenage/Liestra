@@ -1258,12 +1258,14 @@ static bool advertise_vfs(cap_id_t mount_context) {
 		.namespace_path = VFS_NAMESPACE,
 		.protocol = VFS_PROTOCOL_NAME,
 		.major = VFS_PROTOCOL_VERSION_MAJOR,
+		.minor = VFS_PROTOCOL_VERSION_MINOR,
 		.service = VFS_SERVICE_NAME,
 	};
 	const struct registry_service_selector admin_selector = {
 		.namespace_path = VFS_ADMIN_NAMESPACE,
 		.protocol = VFS_ADMIN_PROTOCOL_NAME,
 		.major = VFS_PROTOCOL_VERSION_MAJOR,
+		.minor = VFS_PROTOCOL_VERSION_MINOR,
 		.service = VFS_ADMIN_SERVICE_NAME,
 	};
 	struct self_info self;
@@ -1289,10 +1291,9 @@ static bool advertise_vfs(cap_id_t mount_context) {
 	cap_id_t admin = CAP_ID_INVALID;
 	status = cap_publish(vfs_endpoint, VFS_ADMIN_OBJECT_ID, vfs_pid, VFS_ADMIN_RIGHTS, CAP_ID_INVALID, &admin);
 	if (status != SYSCALL_STATUS_OK) return false;
-	result = registry_advertise_in_context(
-			mount_context, &admin_selector, VFS_PROTOCOL_VERSION_MINOR, admin, VFS_ADMIN_RIGHTS);
+	result = registry_advertise_in_context(mount_context, &admin_selector, admin, VFS_ADMIN_RIGHTS);
 	if (result.status != REGISTRY_STATUS_OK || result.transport_status != SYSCALL_STATUS_OK) return false;
-	result = registry_advertise(&selector, VFS_PROTOCOL_VERSION_MINOR, vfs_service_cap, VFS_SERVICE_CLIENT_RIGHTS);
+	result = registry_advertise(&selector, vfs_service_cap, VFS_SERVICE_CLIENT_RIGHTS);
 	return result.status == REGISTRY_STATUS_OK && result.transport_status == SYSCALL_STATUS_OK;
 }
 

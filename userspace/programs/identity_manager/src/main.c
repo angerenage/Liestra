@@ -16,6 +16,7 @@ static bool advertise_public(struct identity_manager* manager) {
 		.namespace_path = IDENTITY_MANAGER_NAMESPACE,
 		.protocol = IDENTITY_MANAGER_PROTOCOL_NAME,
 		.major = 1u,
+		.minor = 0u,
 		.service = IDENTITY_MANAGER_SERVICE_NAME,
 	};
 	cap_id_t service = CAP_ID_INVALID;
@@ -26,7 +27,7 @@ static bool advertise_public(struct identity_manager* manager) {
 				CAP_ID_INVALID,
 				&service) != SYSCALL_STATUS_OK)
 		return false;
-	struct registry_call_result result = registry_advertise(&selector, 0u, service, IDENTITY_PUBLIC_RIGHTS);
+	struct registry_call_result result = registry_advertise(&selector, service, IDENTITY_PUBLIC_RIGHTS);
 	if (result.status != REGISTRY_STATUS_OK || result.transport_status != SYSCALL_STATUS_OK) {
 		(void)cap_revoke(service, 0u);
 		return false;
