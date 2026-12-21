@@ -353,6 +353,14 @@ static bool install_source(struct input_manager* manager, struct managed_input_s
 	return true;
 }
 
+static bool claim_source_retirement(struct input_manager* manager, struct managed_input_source* source) {
+	input_manager_lock(manager);
+	bool available = !__atomic_load_n(&source->output_busy, __ATOMIC_ACQUIRE);
+	if (available) source->retiring = true;
+	input_manager_unlock(manager);
+	return available;
+}
+
 static bool deactivate_source(struct input_manager* manager, struct managed_input_source* source, bool quarantine) {
 	bool success = true;
 	if (source->active) {
@@ -617,6 +625,10 @@ static bool reconcile_sources(struct input_manager* manager) {
 	for (size_t i = 0u; i < service_count; i++) {
 		struct managed_input_source* source = find_source(manager, &services[i].selector);
 		if (source != NULL && source->quarantined && source->quarantine_revision != quarantine_revision) {
+			if (!claim_source_retirement(manager, source)) {
+				source->seen = true;
+				continue;
+			}
 			if (!remove_source(manager, source)) {
 				free(services);
 				return false;
@@ -624,7 +636,7 @@ static bool reconcile_sources(struct input_manager* manager) {
 			source = NULL;
 		}
 		if (source != NULL && !service_equal(&source->service, &services[i])) {
-			if (__atomic_load_n(&source->output_busy, __ATOMIC_ACQUIRE)) {
+			if (!claim_source_retirement(manager, source)) {
 				source->seen = true;
 				continue;
 			}
@@ -642,7 +654,7 @@ static bool reconcile_sources(struct input_manager* manager) {
 			}
 			source->identity_revision = revision;
 			if (!same) {
-				if (__atomic_load_n(&source->output_busy, __ATOMIC_ACQUIRE)) {
+				if (!claim_source_retirement(manager, source)) {
 					source->seen = true;
 					continue;
 				}
@@ -668,9 +680,7 @@ static bool reconcile_sources(struct input_manager* manager) {
 	struct managed_input_source* source = manager->sources;
 	while (source != NULL) {
 		struct managed_input_source* next = source->next;
-		if (!source->seen && !__atomic_load_n(&source->output_busy, __ATOMIC_ACQUIRE) &&
-				!remove_source(manager, source))
-			return false;
+		if (!source->seen && claim_source_retirement(manager, source) && !remove_source(manager, source)) return false;
 		source = next;
 	}
 	return true;
@@ -856,6 +866,7 @@ static bool process_dirty_sources(struct input_manager* manager) {
 		if (!source->active) continue;
 		if (__atomic_load_n(&source->output_busy, __ATOMIC_ACQUIRE)) continue;
 		if (__atomic_load_n(&source->dead, __ATOMIC_ACQUIRE)) {
+			if (!claim_source_retirement(manager, source)) continue;
 			if (!deactivate_source(manager, source, true)) return false;
 			continue;
 		}
@@ -866,7 +877,13 @@ static bool process_dirty_sources(struct input_manager* manager) {
 			continue;
 		}
 		if (result == DRAIN_RESULT_MANAGER_FAILED) return false;
-		if (result == DRAIN_RESULT_PROVIDER_FAILED && !deactivate_source(manager, source, true)) return false;
+		if (result == DRAIN_RESULT_PROVIDER_FAILED) {
+			if (!claim_source_retirement(manager, source)) {
+				__atomic_store_n(&source->dead, true, __ATOMIC_RELEASE);
+				continue;
+			}
+			if (!deactivate_source(manager, source, true)) return false;
+		}
 	}
 	return true;
 }

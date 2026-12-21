@@ -24,7 +24,8 @@ static struct input_event source_events[3];
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static bool hold_read, read_entered, checkpoint_started, checkpoint_finished;
-static bool source_valid;
+static bool source_valid, hold_output, output_entered;
+static pthread_t output_worker;
 
 static syscall_status_t reply_status;
 
@@ -40,23 +41,49 @@ syscall_status_t input_set_outputs(cap_id_t cap, const struct input_output_value
 	(void)cap;
 	(void)values;
 	(void)count;
-	return SYSCALL_STATUS_FAILED;
+	pthread_mutex_lock(&mutex);
+	output_entered = true;
+	pthread_cond_broadcast(&changed);
+	while (hold_output) pthread_cond_wait(&changed, &mutex);
+	pthread_mutex_unlock(&mutex);
+	return SYSCALL_STATUS_OK;
+}
+
+static void* run_output(void* argument) {
+	struct output_job* job = argument;
+	output_thread(&job);
+	return NULL;
 }
 
 syscall_status_t process_spawn_detached_thread(
 		cap_id_t self, uintptr_t entry, const void* argument, size_t size, const char* name, size_t length) {
 	(void)self;
-	(void)entry;
-	(void)argument;
-	(void)size;
 	(void)name;
 	(void)length;
-	return SYSCALL_STATUS_FAILED;
+	if (entry != (uintptr_t)output_thread || size != sizeof(struct output_job*)) return SYSCALL_STATUS_FAILED;
+	struct output_job* job;
+	memcpy(&job, argument, sizeof(job));
+	return pthread_create(&output_worker, NULL, run_output, job) == 0 ? SYSCALL_STATUS_OK : SYSCALL_STATUS_FAILED;
 }
 
 _Noreturn void thread_exit(uintptr_t code) {
+	pthread_exit((void*)code);
+}
+
+syscall_status_t cap_drop(cap_id_t cap) {
+	(void)cap;
+	return SYSCALL_STATUS_OK;
+}
+
+syscall_status_t thread_cancel(cap_id_t cap) {
+	(void)cap;
+	return SYSCALL_STATUS_OK;
+}
+
+syscall_status_t thread_join(cap_id_t cap, uintptr_t* code) {
+	(void)cap;
 	(void)code;
-	abort();
+	return SYSCALL_STATUS_OK;
 }
 
 syscall_status_t cap_valid(cap_id_t cap, bool* valid) {
@@ -258,4 +285,87 @@ Test(input_manager_checkpoint, provider_callbacks_do_not_wait_on_its_own_read, .
 	void* processed;
 	cr_assert_eq(pthread_join(producer, &processed), 0);
 	cr_assert_neq((uintptr_t)processed, 0u);
+}
+
+Test(input_manager_checkpoint, output_provider_can_call_back_without_blocking_server, .init = reset, .timeout = 3) {
+	struct input_output_descriptor output = {.id = 7u, .logical_minimum = 0, .logical_maximum = 1};
+	source.output_descriptors = &output;
+	source.output_descriptor_count = source.maximum_output_values = 1u;
+	uint64_t storage[(sizeof(struct input_manager_set_outputs_request) + sizeof(struct input_output_value) + 7u) / 8u] =
+			{0};
+	struct input_manager_set_outputs_request* request = (void*)storage;
+	request->topology_generation = 1u;
+	request->source_id = source.id;
+	request->count = 1u;
+	request->values[0].output_id = 7u;
+	request->values[0].value = 1;
+	struct cap_request call = {.call_id = 1u, .request_size = sizeof(*request) + sizeof(request->values[0])};
+	hold_output = true;
+	output_entered = false;
+	cr_assert(dispatch_set_outputs(&manager, &call, request));
+	pthread_mutex_lock(&mutex);
+	while (!output_entered) pthread_cond_wait(&changed, &mutex);
+	pthread_mutex_unlock(&mutex);
+	cr_assert_not(claim_source_retirement(&manager, &source));
+	cr_assert_not(source.retiring);
+	call.request_size = sizeof(struct input_manager_get_info_request);
+	call.response_capacity = sizeof(struct input_manager_get_info_response);
+	cr_assert(dispatch_get_info(&manager, &call));
+	cr_assert_eq(reply_status, SYSCALL_STATUS_OK);
+	pthread_mutex_lock(&mutex);
+	hold_output = false;
+	pthread_cond_broadcast(&changed);
+	pthread_mutex_unlock(&mutex);
+	cr_assert_eq(pthread_join(output_worker, NULL), 0);
+	cr_assert_not(source.output_busy);
+	cr_assert_eq(reply_status, SYSCALL_STATUS_OK);
+	cr_assert(claim_source_retirement(&manager, &source));
+	call.request_size = sizeof(*request) + sizeof(request->values[0]);
+	call.response_capacity = 0u;
+	cr_assert(dispatch_set_outputs(&manager, &call, request));
+	cr_assert_eq(reply_status, SYSCALL_STATUS_UNAVAILABLE);
+}
+
+Test(input_manager_checkpoint, removal_waits_for_inflight_output, .init = reset, .timeout = 3) {
+	struct managed_input_source* owned = calloc(1u, sizeof(*owned));
+	cr_assert_not_null(owned);
+	*owned = source;
+	owned->descriptors = malloc(sizeof(descriptor));
+	owned->output_descriptors = malloc(sizeof(*owned->output_descriptors));
+	cr_assert_not_null(owned->descriptors);
+	cr_assert_not_null(owned->output_descriptors);
+	*owned->descriptors = descriptor;
+	*owned->output_descriptors = (struct input_output_descriptor){.id = 7u, .logical_minimum = 0, .logical_maximum = 1};
+	owned->output_descriptor_count = owned->maximum_output_values = 1u;
+	owned->signal_cap = owned->waiter_cap = CAP_ID_INVALID;
+	manager.sources = owned;
+	uint64_t storage[(sizeof(struct input_manager_set_outputs_request) + sizeof(struct input_output_value) + 7u) / 8u] =
+			{0};
+	struct input_manager_set_outputs_request* request = (void*)storage;
+	request->topology_generation = manager.topology_generation;
+	request->source_id = owned->id;
+	request->count = 1u;
+	request->values[0].output_id = 7u;
+	request->values[0].value = 1;
+	struct cap_request call = {.call_id = 1u, .request_size = sizeof(*request) + sizeof(request->values[0])};
+	hold_output = true;
+	output_entered = false;
+	cr_assert(dispatch_set_outputs(&manager, &call, request));
+	pthread_mutex_lock(&mutex);
+	while (!output_entered) pthread_cond_wait(&changed, &mutex);
+	pthread_mutex_unlock(&mutex);
+	cr_assert_not(claim_source_retirement(&manager, owned));
+	cr_assert_eq(manager.sources, owned);
+	cr_assert_eq(manager.source_count, 1u);
+	pthread_mutex_lock(&mutex);
+	hold_output = false;
+	pthread_cond_broadcast(&changed);
+	pthread_mutex_unlock(&mutex);
+	cr_assert_eq(pthread_join(output_worker, NULL), 0);
+	cr_assert(claim_source_retirement(&manager, owned));
+	cr_assert(remove_source(&manager, owned));
+	cr_assert_null(manager.sources);
+	cr_assert_eq(manager.source_count, 0u);
+	cr_assert_eq(manager.event_count, 1u);
+	cr_assert_eq(manager.events[0].type, INPUT_MANAGER_EVENT_SOURCE_REMOVED);
 }

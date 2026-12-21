@@ -48,6 +48,7 @@ struct managed_input_source {
 	bool dirty;
 	bool dead;
 	bool stopping;
+	bool retiring;
 	bool output_busy;
 	bool read_busy;
 	uint64_t identity_revision;

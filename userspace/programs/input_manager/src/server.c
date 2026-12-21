@@ -23,7 +23,7 @@ static bool reply(const struct cap_request* call, const void* response, size_t r
 
 static struct managed_input_source* find_active_source(struct input_manager* manager, uint64_t id) {
 	for (struct managed_input_source* source = manager->sources; source != NULL; source = source->next) {
-		if (source->active && source->id == id) return source;
+		if (source->active && !source->retiring && source->id == id) return source;
 	}
 	return NULL;
 }
@@ -243,30 +243,59 @@ static bool wake_manager(struct input_manager* manager) {
 	       SYSCALL_STATUS_OK;
 }
 
+struct output_job {
+	struct input_manager* manager;
+	struct managed_input_source* source;
+	cap_id_t capability;
+	cap_call_id_t call_id;
+	size_t count;
+	struct input_output_value values[];
+};
+
+static void output_thread(void* opaque) {
+	struct output_job* job = *(struct output_job**)opaque;
+	syscall_status_t status = input_set_outputs(job->capability, job->values, job->count);
+
+	__atomic_store_n(&job->source->output_busy, false, __ATOMIC_RELEASE);
+	__atomic_store_n(&job->manager->registry_dirty, true, __ATOMIC_RELEASE);
+
+	if (!wake_manager(job->manager)) status = SYSCALL_STATUS_FAILED;
+	(void)channel_reply(job->call_id, NULL, 0u, status);
+
+	free(job);
+	thread_exit(0u);
+}
+
 static bool dispatch_set_outputs(
 		struct input_manager* manager, const struct cap_request* call, const void* request_data) {
 	struct input_manager_set_outputs_request header;
 	if (call->request_size < sizeof(header)) return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
+
 	memcpy(&header, request_data, sizeof(header));
+
 	if (header.reserved != 0u || header.topology_generation == 0u || header.source_id == 0u || header.count == 0u ||
 			header.count > (CAP_MAX_REQUEST_SIZE - sizeof(header)) / sizeof(struct input_output_value) ||
 			call->request_size != sizeof(header) + (size_t)header.count * sizeof(struct input_output_value))
 		return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
-	const struct input_manager_set_outputs_request* request = request_data;
+
 	input_manager_lock(manager);
+	const struct input_manager_set_outputs_request* request = request_data;
 	if (request->topology_generation != manager->topology_generation) {
 		input_manager_unlock(manager);
 		return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
 	}
+
 	struct managed_input_source* source = find_active_source(manager, request->source_id);
 	if (source == NULL || source->read_busy || __atomic_load_n(&source->output_busy, __ATOMIC_ACQUIRE)) {
 		input_manager_unlock(manager);
 		return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
 	}
+
 	if (request->count > source->maximum_output_values) {
 		input_manager_unlock(manager);
 		return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 	}
+
 	for (size_t i = 0u; i < (size_t)request->count; i++) {
 		const struct input_output_value* value = &request->values[i];
 		const struct input_output_descriptor* descriptor = find_output_descriptor(source, value->output_id);
@@ -274,6 +303,7 @@ static bool dispatch_set_outputs(
 			input_manager_unlock(manager);
 			return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 		}
+
 		for (size_t previous = 0u; previous < i; previous++) {
 			if (request->values[previous].output_id == value->output_id) {
 				input_manager_unlock(manager);
@@ -281,14 +311,33 @@ static bool dispatch_set_outputs(
 			}
 		}
 	}
+
+	struct output_job* job = malloc(sizeof(*job) + (size_t)request->count * sizeof(*job->values));
+	if (job == NULL) {
+		input_manager_unlock(manager);
+		return reply(call, NULL, 0u, SYSCALL_STATUS_FAILED);
+	}
+
+	job->manager = manager;
+	job->source = source;
+	job->capability = source->input_cap;
+	job->call_id = call->call_id;
+	job->count = (size_t)request->count;
+	memcpy(job->values, request->values, job->count * sizeof(*job->values));
+
 	__atomic_store_n(&source->output_busy, true, __ATOMIC_RELEASE);
-	cap_id_t input_cap = source->input_cap;
 	input_manager_unlock(manager);
-	syscall_status_t status = input_set_outputs(input_cap, request->values, (size_t)request->count);
+
+	syscall_status_t status = process_spawn_detached_thread(
+			manager->self_cap, (uintptr_t)output_thread, &job, sizeof(job), "input output", sizeof("input output"));
+	if (status == SYSCALL_STATUS_OK) return true;
+
 	__atomic_store_n(&source->output_busy, false, __ATOMIC_RELEASE);
 	__atomic_store_n(&manager->registry_dirty, true, __ATOMIC_RELEASE);
+
+	free(job);
 	if (!wake_manager(manager)) return false;
-	return reply(call, NULL, 0u, status);
+	return reply(call, NULL, 0u, SYSCALL_STATUS_FAILED);
 }
 
 struct checkpoint_argument {
