@@ -40,6 +40,17 @@ syscall_status_t shell_tty_wait(cap_id_t tty, bool* out_waited) {
 		}                                                                                                              \
 	} while (0)
 
+#define SHELL_TTY_RETRY_TRANSITION(expression)                                                                         \
+	do {                                                                                                               \
+		for (;;) {                                                                                                     \
+			syscall_status_t status = (expression);                                                                    \
+			if (status != SYSCALL_STATUS_UNAVAILABLE) return status;                                                   \
+			bool waited = false;                                                                                       \
+			if (shell_tty_wait(tty, &waited) != SYSCALL_STATUS_OK) return status;                                      \
+			if (!waited && sleep_ms(50u) != SYSCALL_STATUS_OK) return status;                                          \
+		}                                                                                                              \
+	} while (0)
+
 syscall_status_t shell_tty_get_info(cap_id_t tty, struct tty_session_get_info_response* info) {
 	SHELL_TTY_RETRY(tty_session_get_info(tty, info));
 }
@@ -54,7 +65,7 @@ syscall_status_t shell_tty_get_attributes(cap_id_t tty, struct tty_attributes* a
 
 syscall_status_t shell_tty_set_attributes(
 		cap_id_t tty, enum tty_attribute_action action, const struct tty_attributes* attributes) {
-	SHELL_TTY_RETRY(tty_session_set_attributes(tty, action, attributes));
+	SHELL_TTY_RETRY_TRANSITION(tty_session_set_attributes(tty, action, attributes));
 }
 
 syscall_status_t shell_tty_get_selection(cap_id_t tty, struct tty_session_get_selection_response* selection) {
@@ -91,5 +102,5 @@ syscall_status_t shell_tty_attach_foreground(cap_id_t tty, process_id_t owner, c
 }
 
 syscall_status_t shell_tty_restore_foreground(cap_id_t tty) {
-	SHELL_TTY_RETRY(tty_session_restore_foreground(tty));
+	SHELL_TTY_RETRY_TRANSITION(tty_session_restore_foreground(tty));
 }
