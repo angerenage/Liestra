@@ -136,10 +136,10 @@ static void drop_self(struct self_info* self) {
 
 int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	struct options options = {.headers = true, .columns = {COLUMN_PID, COLUMN_COMMAND}, .count = 2u};
-	if (argc < 0 || (argc != 0 && argv == NULL) || capc != 0u || capv != NULL) return 1;
+	if (argc < 1 || argv == NULL || capc != 0u || capv != NULL) return 1;
 	bool custom_format = false;
-	for (int i = 0; i < argc; i++) {
-		if (strcmp(argv[i], "--help") == 0 && argc == 1) {
+	for (int i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "--help") == 0 && argc == 2) {
 			usage();
 			return 0;
 		}

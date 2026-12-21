@@ -300,8 +300,8 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	bool success = true;
 	size_t operands = 0u;
 
-	if (argc < 0 || (argc != 0 && argv == NULL) || capc != 0u || capv != NULL) return 1;
-	for (int i = 0; i < argc; i++) {
+	if (argc < 1 || argv == NULL || capc != 0u || capv != NULL) return 1;
+	for (int i = 1; i < argc; i++) {
 		if (is_operand(argv[i], after_separator)) {
 			operands++;
 			continue;
@@ -341,7 +341,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	if (operands == 0u) success = cat_standard_input(&context);
 	else {
 		after_separator = false;
-		for (int i = 0; i < argc; i++) {
+		for (int i = 1; i < argc; i++) {
 			if (!is_operand(argv[i], after_separator)) {
 				if (strcmp(argv[i], "--") == 0) after_separator = true;
 				continue;

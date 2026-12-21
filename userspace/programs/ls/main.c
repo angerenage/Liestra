@@ -483,7 +483,7 @@ static size_t terminal_columns(void) {
  */
 int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	static char current_name[] = ".";
-	static char* current_argv[] = {current_name};
+	static char* current_argv[] = {NULL, current_name};
 	struct list_context context = {
 		.vfs_cap = CAP_ID_INVALID, .working_directory_cap = filesystem_get_working_directory()
 	};
@@ -498,8 +498,8 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	bool success = true;
 	TRACE_SCOPE(trace, &trace_ls_main);
 
-	if (argc < 0 || (argc != 0 && argv == NULL) || capc != 0u || capv != NULL) return 1;
-	for (int i = 0; i < argc; i++) {
+	if (argc < 1 || argv == NULL || capc != 0u || capv != NULL) return 1;
+	for (int i = 1; i < argc; i++) {
 		if (is_operand(argv[i], after_separator)) {
 			operand_count++;
 			continue;
@@ -526,7 +526,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 		}
 	}
 	if (operand_count == 0u) {
-		argc = 1;
+		argc = 2;
 		argv = current_argv;
 		operand_count = 1u;
 	}
@@ -540,7 +540,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 		return 1;
 	}
 	after_separator = false;
-	for (int i = 0; i < argc; i++) {
+	for (int i = 1; i < argc; i++) {
 		struct list_directory* directory = &directories[directory_count];
 		struct filesystem_node_handle node;
 		struct filesystem_call_result result;

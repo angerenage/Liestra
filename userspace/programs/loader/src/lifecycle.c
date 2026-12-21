@@ -73,5 +73,6 @@ syscall_status_t loader_validate_startup_capabilities(
 void loader_release_program(struct loader_loaded_program* program) {
 	if (program == NULL) return;
 	if (program->process_cap != CAP_ID_INVALID) (void)cap_drop(program->process_cap);
+	free(program->name);
 	free(program);
 }

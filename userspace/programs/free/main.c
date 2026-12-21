@@ -224,11 +224,11 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	struct memory_allocator_stats stats;
 	struct free_options options = {.unit = FREE_UNIT_BYTES};
 
-	if (argc < 0 || (argc != 0 && argv == NULL) || capc != 0u || capv != NULL) return 1;
-	for (int index = 0; index < argc; index++) {
+	if (argc < 1 || argv == NULL || capc != 0u || capv != NULL) return 1;
+	for (int index = 1; index < argc; index++) {
 		if (argv[index] == NULL) return 1;
 		if (strcmp(argv[index], "--help") == 0) {
-			if (argc == 1) {
+			if (argc == 2) {
 				print_usage();
 				return 0;
 			}

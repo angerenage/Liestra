@@ -8,7 +8,7 @@
 int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	struct input_manager manager;
 	(void)argv;
-	if (argc != 0 || capc != 0u || capv != NULL) {
+	if (argc != 1 || capc != 0u || capv != NULL) {
 		printf("input manager: invalid startup arguments\n");
 		return 1;
 	}

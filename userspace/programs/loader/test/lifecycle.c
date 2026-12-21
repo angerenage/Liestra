@@ -17,6 +17,7 @@
 #include <criterion/criterion.h>
 
 #include "../src/load_plan.h"
+#include "../src/startup.h"
 
 static syscall_status_t conditional_status;
 static syscall_status_t terminal_status;
@@ -173,6 +174,7 @@ syscall_status_t cap_call(cap_id_t cap, const void* request, size_t request_size
 	cr_assert_geq(request_size, sizeof(*run));
 	cr_assert_eq(run->header.op, LOADER_V1_OP_RUN);
 	cr_assert_eq(run->capc, PROCESS_STARTUP_CAP_COUNT);
+	cr_assert_eq(run->argc, 0u);
 	cr_assert_eq(request_size, sizeof(*run) + run->capc * sizeof(struct loader_v1_capability_argument));
 	cr_assert_geq(response_capacity, sizeof(call_response));
 	memcpy(response, &call_response, call_response_size);
@@ -423,6 +425,30 @@ Test(loader_lifecycle, malformed_successful_run_cleans_returned_and_startup_gran
 	cr_assert_eq(wait_calls, 1u);
 	cr_assert_eq(drop_calls, 1u);
 	cr_assert_eq(dropped_caps[0], 201u);
+}
+
+Test(loader_lifecycle, startup_prepends_loaded_name_to_arguments) {
+	struct loader_loaded_program program = {.name = "program.elf"};
+	cap_id_t caps[PROCESS_STARTUP_CAP_COUNT] = {0};
+	struct process_startup_info* startup = NULL;
+	const char arguments[] = "--flag\0value";
+	const char expected[] = "program.elf\0--flag\0value";
+
+	cr_assert_eq(loader_startup_create(
+						 &program, 2u, arguments, sizeof(arguments), PROCESS_STARTUP_CAP_COUNT, caps, &startup),
+			SYSCALL_STATUS_OK);
+	cr_assert_eq(startup->argc, 3u);
+	cr_assert_eq(startup->argv_size, sizeof(expected));
+	cr_assert_eq(memcmp((const char*)startup + startup->argv_offset, expected, sizeof(expected)), 0);
+	free(startup);
+	startup = NULL;
+	cr_assert_eq(loader_startup_create(&program, 0u, NULL, 0u, PROCESS_STARTUP_CAP_COUNT, caps, &startup),
+			SYSCALL_STATUS_OK);
+	cr_assert_eq(startup->argc, 1u);
+	cr_assert_str_eq((const char*)startup + startup->argv_offset, "program.elf");
+	free(startup);
+	cr_assert_eq(loader_startup_create(&program, 1u, "unterminated", 12u, PROCESS_STARTUP_CAP_COUNT, caps, &startup),
+			SYSCALL_STATUS_BAD_ARGUMENT);
 }
 
 Test(loader_lifecycle, concurrent_loads_serialize_cache_resolution_and_use) {

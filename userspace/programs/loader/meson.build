@@ -21,7 +21,8 @@ loader_elf = executable('loader.elf',
 		'src/lifecycle.c',
 		'src/load.c',
 		'src/load_plan.c',
-		'src/server.c'
+		'src/server.c',
+		'src/startup.c'
 	),
 	c_args : userspace_c_args,
 	include_directories : [userspace_inc, loader_include],
@@ -42,6 +43,7 @@ if get_option('tests')
 			'test/lifecycle.c',
 			'src/lifecycle.c',
 			'src/load_plan.c',
+			'src/startup.c',
 			'lib/program.c',
 		),
 		'include_directories': [loader_include],

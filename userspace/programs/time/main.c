@@ -129,14 +129,14 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 		.self_cap = CAP_ID_INVALID, .address_space_cap = CAP_ID_INVALID, .main_thread_cap = CAP_ID_INVALID
 	};
 
-	if (argc != 1 || argv == NULL || argv[0] == NULL || !timezone_valid(argv[0]) || capc != 1u || capv == NULL ||
+	if (argc != 2 || argv == NULL || argv[1] == NULL || !timezone_valid(argv[1]) || capc != 1u || capv == NULL ||
 			capv[0] == CAP_ID_INVALID)
 		return 1;
 
 	if (boot_time_get(capv[0], &service.boot_unix_seconds) != SYSCALL_STATUS_OK ||
 			cap_drop(capv[0]) != SYSCALL_STATUS_OK)
 		return 1;
-	memcpy(service.timezone, argv[0], strlen(argv[0]) + 1u);
+	memcpy(service.timezone, argv[1], strlen(argv[1]) + 1u);
 	service.utc_offset_seconds = timezone_offset_seconds(service.timezone);
 	if (process_self_info(&self) != SYSCALL_STATUS_OK || self.pid == PROCESS_PID_INVALID ||
 			channel_create(&service.endpoint, &service.activity) != SYSCALL_STATUS_OK ||

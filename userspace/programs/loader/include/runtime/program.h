@@ -47,7 +47,7 @@ syscall_status_t program_load_in_domain(const char* service, cap_id_t domain_cap
 syscall_status_t program_load_in_domain_with_context(const char* service, cap_id_t domain_cap, cap_id_t context_cap,
 		cap_id_t file_cap, const char* name, size_t name_size, struct program_load_result* out_result);
 
-/* Delegate ordered capability arguments, start a loading object and receive process control. */
+/* Delegate ordered capabilities and start the loaded program with its arguments. */
 syscall_status_t program_run(const struct program_load_result* load, size_t argc, const char* const argv[], size_t capc,
 		const struct program_capability_argument capv[], struct program_run_result* out_result);
 

@@ -47,7 +47,7 @@ static bool parse_pid(const char* text, process_id_t* out) {
 
 int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	process_id_t bootstrap, provider_pid;
-	if (argc != 3 || argv == NULL || !parse_pid(argv[0], &bootstrap) || !parse_pid(argv[1], &provider_pid) ||
+	if (argc != 4 || argv == NULL || !parse_pid(argv[1], &bootstrap) || !parse_pid(argv[2], &provider_pid) ||
 			capc != IDENTITY_STARTUP_CAPABILITY_COUNT || capv == NULL)
 		return 1;
 
@@ -77,7 +77,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 			!valid || environment_get_info(environment, &info) != SYSCALL_STATUS_OK ||
 			info.id == ENVIRONMENT_ID_INVALID)
 		goto done;
-	if (identity_configuration_load(argv[2], &policy) != SYSCALL_STATUS_OK) goto done;
+	if (identity_configuration_load(argv[3], &policy) != SYSCALL_STATUS_OK) goto done;
 
 	(void)cap_drop(environment);
 	environment = CAP_ID_INVALID;

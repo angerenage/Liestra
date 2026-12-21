@@ -28,7 +28,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	syscall_status_t status;
 	int result = 1;
 
-	if (argc != 1 || argv == NULL || argv[0] == NULL || argv[0][0] == '-' || capv == NULL ||
+	if (argc != 2 || argv == NULL || argv[1] == NULL || argv[1][0] == '-' || capv == NULL ||
 			capc != TERMINAL_STARTUP_CAPABILITY_COUNT || capv[TERMINAL_STARTUP_FRAMEBUFFER] == CAP_ID_INVALID ||
 			capv[TERMINAL_STARTUP_READY] == CAP_ID_INVALID) {
 		printf("terminal: invalid startup arguments\n");
@@ -36,9 +36,9 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	}
 	char* end;
 	errno = 0;
-	unsigned long long value = strtoull(argv[0], &end, 10);
+	unsigned long long value = strtoull(argv[1], &end, 10);
 	init = (process_id_t)value;
-	if (errno != 0 || end == argv[0] || *end != '\0' || (unsigned long long)init != value ||
+	if (errno != 0 || end == argv[1] || *end != '\0' || (unsigned long long)init != value ||
 			init == PROCESS_PID_INVALID)
 		return 1;
 	framebuffer_cap = capv[TERMINAL_STARTUP_FRAMEBUFFER];

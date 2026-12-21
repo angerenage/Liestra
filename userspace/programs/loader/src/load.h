@@ -14,6 +14,7 @@ struct loader_mapping_authority {
 };
 
 struct loader_loaded_program {
+	char* name;
 	cap_id_t load_cap;
 	cap_id_t process_cap;
 	cap_id_t address_space_cap;

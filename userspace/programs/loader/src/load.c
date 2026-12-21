@@ -20,6 +20,7 @@
 #include "elf64.h"
 #include "lifecycle.h"
 #include "load_plan.h"
+#include "startup.h"
 
 TRACE_LABEL(trace_prepare, "loader/prepare");
 TRACE_LABEL(trace_process_create, "loader/process_create");
@@ -253,52 +254,15 @@ static syscall_status_t transfer_mappings(struct loader_loaded_program* program)
 	return SYSCALL_STATUS_OK;
 }
 
-static bool argv_payload_valid(uint32_t argc, const void* data, size_t size) {
-	const uint8_t* cursor = data;
-	const uint8_t* end;
-	if (argc == 0u) return size == 0u;
-	if (data == NULL || size == 0u || argc > size) return false;
-	end = cursor + size;
-	for (uint32_t i = 0u; i < argc; i++) {
-		while (cursor < end && *cursor != 0u) cursor++;
-		if (cursor == end) return false;
-		cursor++;
-	}
-	return cursor == end;
-}
-
 syscall_status_t loader_start_program(struct loader_loaded_program* program, uint32_t argc, const void* argv_data,
 		size_t argv_size, uint32_t capc, const cap_id_t* capv, cap_id_t* out_thread_cap) {
 	struct process_startup_info* startup;
-	size_t capability_size;
-	size_t startup_size;
 	TRACE_SCOPE(trace, &trace_start);
-	if (program == NULL || out_thread_cap == NULL || program->started ||
-			!argv_payload_valid(argc, argv_data, argv_size) || (capc != 0u && capv == NULL) ||
-			capc < PROCESS_STARTUP_CAP_COUNT || capc > (THREAD_START_ARG_MAX_SIZE - sizeof(*startup)) / sizeof(*capv))
-		return SYSCALL_STATUS_BAD_ARGUMENT;
-	capability_size = (size_t)capc * sizeof(*capv);
-	if (argv_size > THREAD_START_ARG_MAX_SIZE - sizeof(*startup) - capability_size) return SYSCALL_STATUS_BAD_ARGUMENT;
+	if (out_thread_cap == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
 	*out_thread_cap = CAP_ID_INVALID;
-	startup_size = sizeof(*startup) + capability_size + argv_size;
-	startup = malloc(startup_size);
-	if (startup == NULL) return SYSCALL_STATUS_FAILED;
-	*startup = (struct process_startup_info){
-		.size = (uint32_t)startup_size,
-		.heap_base = program->heap_base,
-		.heap_size = program->heap_size,
-		.memory_allocator_cap = program->memory_allocator_cap,
-		.registry_cap = program->registry_cap,
-		.context_cap = program->context_cap,
-		.capc = capc,
-		.capv_offset = (uint32_t)sizeof(*startup),
-		.argc = argc,
-		.argv_offset = argc == 0u ? 0u : (uint32_t)(sizeof(*startup) + capability_size),
-		.argv_size = (uint32_t)argv_size,
-	};
-	if (capability_size != 0u) memcpy(startup + 1, capv, capability_size);
-	if (argv_size != 0u) memcpy((uint8_t*)(startup + 1) + capability_size, argv_data, argv_size);
-	syscall_status_t status = loader_run_process(program, startup, startup_size, out_thread_cap);
+	syscall_status_t status = loader_startup_create(program, argc, argv_data, argv_size, capc, capv, &startup);
+	if (status != SYSCALL_STATUS_OK) return status;
+	status = loader_run_process(program, startup, startup->size, out_thread_cap);
 	free(startup);
 	return status;
 }
@@ -317,6 +281,7 @@ void loader_discard_program(struct loader_loaded_program* program) {
 		(void)process_wait(program->process_cap, NULL);
 		(void)cap_drop(program->process_cap);
 	}
+	free(program->name);
 	free(program);
 }
 
@@ -394,7 +359,7 @@ syscall_status_t loader_prepare_program(cap_id_t domain_cap, cap_id_t file_cap, 
 			(status = cap_drop(program->address_space_cap)) != SYSCALL_STATUS_OK)
 		goto failed;
 	program->address_space_cap = CAP_ID_INVALID;
-	free(process_name);
+	program->name = process_name;
 	free(layouts);
 	loader_elf_plan_deinit(&plan);
 	elf64_image_deinit(&image);

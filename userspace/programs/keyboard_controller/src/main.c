@@ -8,7 +8,7 @@
 int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	static struct keyboard_controller controller;
 	(void)argv;
-	if (argc != 0 || capc != 0u || capv != NULL) {
+	if (argc != 1 || capc != 0u || capv != NULL) {
 		printf("keyboard controller: invalid startup arguments\n");
 		return 1;
 	}

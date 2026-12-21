@@ -21,10 +21,9 @@ static enum device_manager_source_result parse_preference(
 	static const char prefix[] = DEVICE_MANAGER_SOURCE_OPTION "=";
 	const char* value = NULL;
 
-	if (out_preference == NULL || argc < 0 || (argc != 0 && argv == NULL))
-		return DEVICE_MANAGER_SOURCE_INVALID_ARGUMENT;
+	if (out_preference == NULL || argc < 1 || argv == NULL) return DEVICE_MANAGER_SOURCE_INVALID_ARGUMENT;
 	*out_preference = SOURCE_PREFERENCE_AUTO;
-	for (int index = 0; index < argc; index++) {
+	for (int index = 1; index < argc; index++) {
 		size_t argument_size;
 
 		if (argv[index] == NULL) return DEVICE_MANAGER_SOURCE_INVALID_ARGUMENT;

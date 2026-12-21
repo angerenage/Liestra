@@ -16,10 +16,10 @@ static bool contains_path(const char* mount, size_t length, const char* path) {
 }
 
 int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
-	if (argc < 0 || (argc != 0 && argv == NULL) || capc != 0u || capv != NULL) return 1;
+	if (argc < 1 || argv == NULL || capc != 0u || capv != NULL) return 1;
 	bool headings = true, exact = false;
 	const char* target = NULL;
-	for (int i = 0; i < argc; i++) {
+	for (int i = 1; i < argc; i++) {
 		if ((strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0)) {
 			puts("Usage: findmnt [-l] [-n] [-T PATH | -M PATH]\n"
 				 "List mount targets and options, or find the mount containing PATH.");

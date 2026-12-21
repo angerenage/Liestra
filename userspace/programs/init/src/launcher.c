@@ -149,6 +149,7 @@ static bool bootstrap_launch_internal(const struct init_state* init, const char*
 	size_t startup_capability_count;
 	size_t startup_capability_size;
 	size_t startup_argv_size = 0u;
+	size_t executable_size;
 	size_t startup_size;
 	cap_id_t registry_cap = CAP_ID_INVALID;
 	cap_id_t loader_cap = CAP_ID_INVALID;
@@ -162,10 +163,12 @@ static bool bootstrap_launch_internal(const struct init_state* init, const char*
 	bool temporary_caps_released;
 
 	if (init == NULL || module_name == NULL || module_name[0] == '\0' || description == NULL ||
-			(argc != 0u && argv == NULL) || argc > UINT32_MAX || (capability_count != 0u && capabilities == NULL) ||
+			(argc != 0u && argv == NULL) || argc >= UINT32_MAX || (capability_count != 0u && capabilities == NULL) ||
 			capability_count > UINT32_MAX - PROCESS_STARTUP_CAP_COUNT ||
 			(out_process_cap != NULL && *out_process_cap != CAP_ID_INVALID))
 		return false;
+	executable_size = strlen(module_name) + 1u;
+	startup_argv_size = executable_size;
 	for (size_t i = 0u; i < argc; i++) {
 		if (argv[i] == NULL) return false;
 		size_t length = strlen(argv[i]);
@@ -271,8 +274,8 @@ static bool bootstrap_launch_internal(const struct init_state* init, const char*
 		.context_cap = context_cap,
 		.capc = (uint32_t)startup_capability_count,
 		.capv_offset = sizeof(*startup),
-		.argc = (uint32_t)argc,
-		.argv_offset = argc == 0u ? 0u : (uint32_t)(sizeof(*startup) + startup_capability_size),
+		.argc = (uint32_t)argc + 1u,
+		.argv_offset = (uint32_t)(sizeof(*startup) + startup_capability_size),
 		.argv_size = (uint32_t)startup_argv_size,
 	};
 	startup_capabilities = (cap_id_t*)((uint8_t*)startup + startup->capv_offset);
@@ -301,6 +304,8 @@ static bool bootstrap_launch_internal(const struct init_state* init, const char*
 		}
 	}
 	char* argument_cursor = (char*)startup + startup->argv_offset;
+	memcpy(argument_cursor, module_name, executable_size);
+	argument_cursor += executable_size;
 	for (size_t i = 0u; i < argc; i++) {
 		size_t length = strlen(argv[i]) + 1u;
 		memcpy(argument_cursor, argv[i], length);

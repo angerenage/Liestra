@@ -87,8 +87,9 @@ struct loader_v1_load_response {
  *
  * RUN is issued on load_cap, not on the loader service capability. Exactly
  * capc child-local capability records follow this structure, followed by argc
- * consecutive NUL-terminated strings occupying argv_size bytes. The first
- * four capability IDs are stdin, stdout, stderr, and the working directory.
+ * consecutive NUL-terminated argument strings occupying argv_size bytes. The
+ * loader prepends the process name from LOAD as argv[0] in the startup record.
+ * The first four capability IDs are stdin, stdout, stderr, and the working directory.
  * crt0 installs them as process state and does not expose them to main().
  * Invalid IDs are preserved and represent unavailable capabilities.
  *

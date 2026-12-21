@@ -141,7 +141,7 @@ done:
 
 int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	process_id_t manager_pid;
-	if (argc != 1 || argv == NULL || !parse_pid(argv[0], &manager_pid) || capv == NULL ||
+	if (argc != 2 || argv == NULL || !parse_pid(argv[1], &manager_pid) || capv == NULL ||
 			capc != LOGIN_STARTUP_CAPABILITY_COUNT)
 		return 1;
 

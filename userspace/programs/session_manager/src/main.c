@@ -61,7 +61,7 @@ static bool advertise(struct session_manager* manager) {
 int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	process_id_t bootstrap;
 	process_id_t context_pid;
-	if (argc != 3 || argv == NULL || !parse_pid(argv[0], &bootstrap) || !parse_pid(argv[1], &context_pid) ||
+	if (argc != 4 || argv == NULL || !parse_pid(argv[1], &bootstrap) || !parse_pid(argv[2], &context_pid) ||
 			capc != SESSION_STARTUP_CAPABILITY_COUNT || capv == NULL)
 		return 1;
 
@@ -105,7 +105,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 			identity_info.environment != environment_info.id || identity_info.manager_pid == PROCESS_PID_INVALID)
 		goto done;
 
-	if (session_credentials_load(argv[2], &credentials) != SYSCALL_STATUS_OK) goto done;
+	if (session_credentials_load(argv[3], &credentials) != SYSCALL_STATUS_OK) goto done;
 	if (channel_create(&endpoint, &activity) != SYSCALL_STATUS_OK) goto done;
 
 	if (session_manager_initialize(&manager,

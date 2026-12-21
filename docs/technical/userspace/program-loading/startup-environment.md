@@ -30,6 +30,8 @@ Failure before `main()` exits with `PROCESS_EXIT_SYSTEM_INVALID_STARTUP` or `PRO
 7. Call `main(argc, argv, capc, capv)`.
 8. Free the allocated `argv` pointer vector and exit with `main()`'s result.
 
+The loader prepends the name supplied during LOAD as `argv[0]`, the remaining entries are the arguments passed in RUN. This is the process name chosen by the launcher and need not be a filesystem path. Bootstrap launch uses the boot-module name. Init remains an exception: its kernel-supplied arguments contain only unrecognized kernel command-line tokens.
+
 The startup bytes themselves reside on the new main thread's user stack. Argument strings and application capability IDs remain borrowed from that block until process exit. Only the `argv` pointer array is allocated.
 
 ## Positional capabilities

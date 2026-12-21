@@ -415,8 +415,8 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	bool has_operand = false;
 	bool success = true;
 
-	if (argc < 0 || (argc != 0 && argv == NULL) || capc != 0u || capv != NULL) return 1;
-	for (int index = 0; index < argc; index++) {
+	if (argc < 1 || argv == NULL || capc != 0u || capv != NULL) return 1;
+	for (int index = 1; index < argc; index++) {
 		const char* argument = argv[index];
 		if (!after_separator && argument[0u] == '-' && argument[1u] != '\0') {
 			if (strcmp(argument, "--") == 0) {
@@ -442,7 +442,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	}
 
 	after_separator = false;
-	for (int index = 0; index < argc; index++) {
+	for (int index = 1; index < argc; index++) {
 		const char* argument = argv[index];
 		if (!after_separator && argument[0u] == '-' && argument[1u] != '\0') {
 			if (strcmp(argument, "--") == 0) after_separator = true;

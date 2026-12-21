@@ -6,7 +6,7 @@
 
 The registry must exist before ordinary service discovery. `bootstrap_launch_registry()` creates a Signal, launches `registry.elf` from the boot-module provider, and passes:
 
-- init's PID as the only argument
+- the module name as `argv[0]`, followed by init's PID
 - a Signal grant with `CAP_SIGNAL`
 - serial-backed stdout and stderr
 
@@ -26,7 +26,7 @@ The registry handshake and grant construction are documented in [registry startu
 6. Delegate allocator and registry authority.
 7. Select input and output Streams.
 8. Delegate application capabilities directly to the new PID.
-9. Serialize `struct process_startup_info`, capability IDs, and arguments.
+9. Serialize `struct process_startup_info`, capability IDs, the module name as `argv[0]`, and the remaining arguments.
 10. Call `process_run()` and drop the returned main-thread grant.
 
 The allocator grant includes delegation. The registry grant is a peer grant with call, delegate, and peer-delegate rights. These broader bootstrap rights let foundational programs such as the userspace loader supply restricted runtime grants to their own children.
@@ -64,7 +64,7 @@ Init launches login with restricted Session Manager OPEN, TTY owner and Identity
 
 `device_manager_launch()` in `userspace/programs/init/src/device_manager.c` is specialized. It opens `/boot/device_manager.elf` through VFS and sends a manually constructed `LOAD` call to the userspace loader. The path resolves through the initial bootfs root before pivot and through bootfs remounted at `/boot` afterward. It then calls the common `program_run()` helper with:
 
-- init arguments
+- init arguments (the loader prepends the device-manager process name)
 - optional ACPI, Device Tree, DMA, and x86 I/O-port resources
 - required interrupt and memory-allocator authority
 - init's supervised output Stream

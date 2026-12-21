@@ -78,8 +78,8 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	bool first = true;
 
 	/* Program arguments exclude the executable name in this userspace ABI. */
-	if (argc < 0 || (argc != 0 && argv == NULL) || capc != 0u || capv != NULL) return 1;
-	for (int index = 0; index < argc; index++) {
+	if (argc < 1 || argv == NULL || capc != 0u || capv != NULL) return 1;
+	for (int index = 1; index < argc; index++) {
 		const char* argument = argv[index];
 		if (argument == NULL) return 1;
 		if (strcmp(argument, "--help") == 0) {

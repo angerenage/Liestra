@@ -13,14 +13,14 @@
 #include "server.h"
 
 int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
-	if (argc != 1 || argv == NULL || argv[0] == NULL || argv[0][0] == '-' || capv == NULL ||
+	if (argc != 2 || argv == NULL || argv[1] == NULL || argv[1][0] == '-' || capv == NULL ||
 			capc != VFS_STARTUP_CAPABILITY_COUNT || capv[0] == CAP_ID_INVALID || capv[1] == CAP_ID_INVALID)
 		return 1;
 	char* end;
 	errno = 0;
-	unsigned long long value = strtoull(argv[0], &end, 10);
+	unsigned long long value = strtoull(argv[1], &end, 10);
 	process_id_t init = (process_id_t)value;
-	if (errno != 0 || end == argv[0] || *end != '\0' || (unsigned long long)init != value ||
+	if (errno != 0 || end == argv[1] || *end != '\0' || (unsigned long long)init != value ||
 			init == PROCESS_PID_INVALID)
 		return 1;
 	cap_id_t context = CAP_ID_INVALID, shadow = CAP_ID_INVALID, delegated = CAP_ID_INVALID;

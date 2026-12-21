@@ -49,10 +49,10 @@ static bool unmount_one(struct mount_access* access, const char* target, bool ve
 }
 
 int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
-	if (argc < 0 || (argc != 0 && argv == NULL) || capc != 0u || capv != NULL) return 1;
+	if (argc < 1 || argv == NULL || capc != 0u || capv != NULL) return 1;
 	bool verbose = false, after_options = false;
 	int targets = 0;
-	for (int i = 0; i < argc; i++) {
+	for (int i = 1; i < argc; i++) {
 		if (!after_options && (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0)) {
 			puts("Usage: umount [-v] TARGET...\nUnmount one or more absolute mount targets.");
 			return 0;
@@ -79,7 +79,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	if (!mount_access_open("umount", &access)) return 1;
 	bool success = true;
 	after_options = false;
-	for (int i = 0; i < argc; i++) {
+	for (int i = 1; i < argc; i++) {
 		if (!after_options && strcmp(argv[i], "--") == 0) {
 			after_options = true;
 			continue;

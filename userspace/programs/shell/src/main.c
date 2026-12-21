@@ -10,7 +10,7 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 	int result = 1;
 
 	(void)argv;
-	if (argc != 0 || capc != 0u || capv != NULL) return 1;
+	if (argc != 1 || capc != 0u || capv != NULL) return 1;
 	if (!shell_initialize(&shell)) return 1;
 	for (;;) {
 		size_t line_size;

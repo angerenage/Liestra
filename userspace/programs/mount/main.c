@@ -77,11 +77,11 @@ done:
 }
 
 int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
-	if (argc < 0 || (argc != 0 && argv == NULL) || capc != 0u || capv != NULL) return 1;
+	if (argc < 1 || argv == NULL || capc != 0u || capv != NULL) return 1;
 	bool read_only = false, explicit_write = false, verbose = false, after_options = false;
 	const char* operands[2] = {NULL, NULL};
 	size_t count = 0u;
-	for (int i = 0; i < argc; i++) {
+	for (int i = 1; i < argc; i++) {
 		const char* arg = argv[i];
 		if (!after_options && (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0)) {
 			puts("Usage: mount [-r|-w] [-v] [-o ro|rw] SOURCE TARGET\n"
