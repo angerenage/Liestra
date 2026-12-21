@@ -197,22 +197,25 @@ static bool execute_echo(size_t argc, char* const argv[]) {
 static bool execute_program(struct shell* shell, size_t argc, char* const argv[]) {
 	size_t command_size = strlen(argv[0]);
 	uintptr_t exit_code;
+	const char* target;
+	(void)shell_sudo_target(argv[0], argc - 1u, (const char* const*)(argv + 1u), &target);
 	switch (shell_run_program(shell, argv[0], command_size, argc - 1u, (const char* const*)(argv + 1u), &exit_code)) {
 	case SHELL_PROGRAM_OK:
 		return true;
 	case SHELL_PROGRAM_NOT_FOUND:
-		return write_unknown_command(argv[0]);
+		return write_unknown_command(target);
 	case SHELL_PROGRAM_EXIT_FAILED:
-		return write_program_exit(argv[0], exit_code);
+		return write_program_exit(target, exit_code);
+	case SHELL_PROGRAM_SUDO_MISSING_COMMAND:
+		return write_error("sudo", "expected a program");
+	case SHELL_PROGRAM_SUDO_BUILTIN:
+		return write_error("sudo", "shell builtins cannot run in an elevated context");
+	case SHELL_PROGRAM_SUDO_DENIED:
+		return write_error("sudo", "unable to obtain root group context");
 	case SHELL_PROGRAM_FAILED:
 	default:
-		return write_error(argv[0], "unable to launch program");
+		return write_error(target, "unable to launch program");
 	}
-}
-
-bool shell_is_builtin(const char* name) {
-	return strcmp(name, "cd") == 0 || strcmp(name, "pwd") == 0 || strcmp(name, "echo") == 0 ||
-	       strcmp(name, "exit") == 0 || strcmp(name, "clear") == 0;
 }
 
 bool shell_execute_builtin(struct shell* shell, const struct shell_command* command, bool* handled) {

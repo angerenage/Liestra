@@ -8,6 +8,7 @@ users:
     name: liestra
     primary_gid: 100
     home: /home/liestra
+    groups: [0]
 
 groups:
   - gid: 100

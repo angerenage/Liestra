@@ -66,6 +66,12 @@ static void diagnostic(const char* command, const char* message) {
 	else (void)fprintf(stderr, "\x1b[1;31mshell:\x1b[0m %s: %s\n", command, message);
 }
 
+static const char* stage_name(const struct shell_command* command) {
+	const char* target;
+	(void)shell_sudo_target(command->argv[0], command->argc - 1u, (const char* const*)(command->argv + 1u), &target);
+	return target;
+}
+
 static void drop_stage_ends(struct shell_pipe_pair* pairs, size_t index, size_t count) {
 	if (index != 0u) shell_pipe_drop(&pairs[index - 1u].read_cap);
 	if (index + 1u != count) shell_pipe_drop(&pairs[index].write_cap);
@@ -170,8 +176,13 @@ bool shell_execute_pipeline(struct shell* shell, const struct shell_pipeline* pi
 				i == foreground_index,
 				&stages[i].process);
 		if (result != SHELL_PROGRAM_OK) {
-			diagnostic(command->argv[0],
-					result == SHELL_PROGRAM_NOT_FOUND ? "command not found" : "unable to launch program");
+			if (result == SHELL_PROGRAM_SUDO_MISSING_COMMAND) diagnostic("sudo", "expected a program");
+			else if (result == SHELL_PROGRAM_SUDO_BUILTIN)
+				diagnostic("sudo", "shell builtins cannot run in an elevated context");
+			else if (result == SHELL_PROGRAM_SUDO_DENIED) diagnostic("sudo", "unable to obtain root group context");
+			else
+				diagnostic(stage_name(command),
+						result == SHELL_PROGRAM_NOT_FOUND ? "command not found" : "unable to launch program");
 			aborted = true;
 			goto cleanup;
 		}
@@ -183,7 +194,7 @@ bool shell_execute_pipeline(struct shell* shell, const struct shell_pipeline* pi
 		if (process_spawn_thread(
 					self.self_cap, (uintptr_t)stage_wait_worker, &stage, sizeof(stage), NULL, 0u, &stages[i].waiter) !=
 				SYSCALL_STATUS_OK) {
-			diagnostic(command->argv[0], "unable to start process waiter");
+			diagnostic(stage_name(command), "unable to start process waiter");
 			aborted = true;
 			goto cleanup;
 		}
@@ -227,7 +238,7 @@ cleanup:
 		if (stages[i].waiter != CAP_ID_INVALID) {
 			uintptr_t waiter_exit = 1u;
 			if (thread_join(stages[i].waiter, &waiter_exit) != SYSCALL_STATUS_OK || waiter_exit != 0u) {
-				if (!aborted) diagnostic(pipeline->commands[i].argv[0], "unable to reap pipeline stage");
+				if (!aborted) diagnostic(stage_name(&pipeline->commands[i]), "unable to reap pipeline stage");
 				ok = false;
 			}
 			stages[i].waiter = CAP_ID_INVALID; /* Joining consumes the thread capability. */
@@ -243,7 +254,7 @@ cleanup:
 		}
 		if (stages[i].builtin) continue;
 		if (stages[i].wait_status != SYSCALL_STATUS_OK) {
-			if (!aborted) diagnostic(pipeline->commands[i].argv[0], "unable to wait for process");
+			if (!aborted) diagnostic(stage_name(&pipeline->commands[i]), "unable to wait for process");
 			ok = false;
 			continue;
 		}
@@ -256,7 +267,7 @@ cleanup:
 					"exited with code %llu (0x%llx)",
 					(unsigned long long)stages[i].exit_code,
 					(unsigned long long)stages[i].exit_code);
-			diagnostic(pipeline->commands[i].argv[0], message);
+			diagnostic(stage_name(&pipeline->commands[i]), message);
 			ok = false;
 		}
 	}

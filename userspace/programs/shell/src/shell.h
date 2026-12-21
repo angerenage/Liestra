@@ -61,7 +61,21 @@ enum shell_program_result {
 	SHELL_PROGRAM_NOT_FOUND,
 	SHELL_PROGRAM_EXIT_FAILED,
 	SHELL_PROGRAM_FAILED,
+	SHELL_PROGRAM_SUDO_MISSING_COMMAND,
+	SHELL_PROGRAM_SUDO_BUILTIN,
+	SHELL_PROGRAM_SUDO_DENIED,
 };
+
+enum shell_sudo_target_result {
+	SHELL_SUDO_NONE,
+	SHELL_SUDO_PROGRAM,
+	SHELL_SUDO_MISSING_COMMAND,
+	SHELL_SUDO_BUILTIN,
+};
+
+/* Identify the command that would run without changing the caller's arguments. */
+enum shell_sudo_target_result shell_sudo_target(
+		const char* command, size_t argc, const char* const argv[], const char** out_target);
 
 /* Acquire the VFS service and initialize the shell in the root directory. */
 bool shell_initialize(struct shell* shell);

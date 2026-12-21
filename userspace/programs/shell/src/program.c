@@ -10,7 +10,10 @@
 #include <system/capability.h>
 #include <system/display.h>
 #include <system/process.h>
+#include <runtime/context.h>
+#include <runtime/identity_manager.h>
 #include <runtime/program.h>
+#include <runtime/registry.h>
 #include <runtime/tty_session.h>
 #include <runtime/vfs.h>
 
@@ -20,6 +23,28 @@
 #define SHELL_LOADER_SERVICE "elf64"
 #define SHELL_PROGRAM_DIRECTORY "/bin/"
 #define SHELL_PROGRAM_SUFFIX ".elf"
+
+/* Handle elevation in the launcher so the requested program itself receives
+ * the terminal foreground, including when it is a pipeline stage. */
+static bool sudo_context(cap_id_t* out) {
+	const struct registry_protocol_query query = {
+		.namespace_path = IDENTITY_MANAGER_NAMESPACE,
+		.protocol = IDENTITY_MANAGER_PROTOCOL_NAME,
+		.major = 1u,
+	};
+	struct registry_service_handle manager = {.capability = CAP_ID_INVALID};
+	struct registry_call_result result = registry_acquire(&query, IDENTITY_MANAGER_SERVICE_NAME, &manager);
+	if (result.transport_status != SYSCALL_STATUS_OK || result.status != REGISTRY_STATUS_OK) {
+		if (manager.capability != CAP_ID_INVALID) (void)cap_drop(manager.capability);
+		return false;
+	}
+	struct identity_group_info group;
+	syscall_status_t status = identity_find_group(manager.capability, "root", &group);
+	if (status == SYSCALL_STATUS_OK)
+		status = identity_elevate(manager.capability, context_get_capability(), group.gid, CONTEXT_DEFAULT_RIGHTS, out);
+	(void)cap_drop(manager.capability);
+	return status == SYSCALL_STATUS_OK;
+}
 
 static bool command_has_suffix(const char* command, size_t size) {
 	const size_t suffix_size = sizeof(SHELL_PROGRAM_SUFFIX) - 1u;
@@ -83,22 +108,37 @@ enum shell_program_result shell_run_program(struct shell* shell, const char* com
 	enum shell_program_result result = SHELL_PROGRAM_FAILED;
 	bool foreground_selected = false;
 	bool application_mode = false;
+	cap_id_t elevated = CAP_ID_INVALID;
+	const char* target;
+	enum shell_sudo_target_result sudo_target = shell_sudo_target(command, argc, argv, &target);
 
 	if (out_exit_code != NULL) *out_exit_code = PROCESS_EXIT_SYSTEM_UNKNOWN;
+	if (sudo_target == SHELL_SUDO_MISSING_COMMAND) return SHELL_PROGRAM_SUDO_MISSING_COMMAND;
+	if (sudo_target == SHELL_SUDO_BUILTIN) return SHELL_PROGRAM_SUDO_BUILTIN;
+	if (sudo_target == SHELL_SUDO_PROGRAM) {
+		if (!sudo_context(&elevated)) return SHELL_PROGRAM_SUDO_DENIED;
+		command = target;
+		command_size = strlen(command);
+		argc--;
+		argv++;
+	}
 	if (shell == NULL || shell->vfs_cap == CAP_ID_INVALID || command == NULL || command_size == 0u ||
 			(argc != 0u && argv == NULL) || !executable_path(shell, command, command_size, path, &path_size))
-		return SHELL_PROGRAM_FAILED;
+		goto cleanup;
 	opened = vfs_open(shell->vfs_cap, path, path_size, CAP_READ | CAP_DELEGATE, &executable);
 	if (opened.transport_status == SYSCALL_STATUS_OK && opened.status == FILESYSTEM_STATUS_NOT_FOUND) {
-		if (executable.capability != CAP_ID_INVALID) (void)cap_drop(executable.capability);
-		return SHELL_PROGRAM_NOT_FOUND;
+		result = SHELL_PROGRAM_NOT_FOUND;
+		goto cleanup;
 	}
 	if (opened.transport_status != SYSCALL_STATUS_OK || opened.status != FILESYSTEM_STATUS_OK ||
 			executable.info.type != FILESYSTEM_NODE_FILE || executable.capability == CAP_ID_INVALID)
 		goto cleanup;
 	process_name(command, command_size, &name, &name_size);
 	if (name_size == 0u) goto cleanup;
-	status = program_load(SHELL_LOADER_SERVICE, executable.capability, name, name_size, &loaded);
+	status = elevated == CAP_ID_INVALID
+	                 ? program_load(SHELL_LOADER_SERVICE, executable.capability, name, name_size, &loaded)
+	                 : program_load_with_context(
+							   SHELL_LOADER_SERVICE, elevated, executable.capability, name, name_size, &loaded);
 	if (cap_drop(executable.capability) != SYSCALL_STATUS_OK) {
 		executable.capability = CAP_ID_INVALID;
 		goto cleanup;
@@ -137,6 +177,7 @@ enum shell_program_result shell_run_program(struct shell* shell, const char* com
 	result = exit_code == PROCESS_EXIT_SUCCESS ? SHELL_PROGRAM_OK : SHELL_PROGRAM_EXIT_FAILED;
 
 cleanup:
+	if (elevated != CAP_ID_INVALID) (void)cap_drop(elevated);
 	if (foreground_selected && shell_tty_restore_foreground(shell->tty_cap) != SYSCALL_STATUS_OK)
 		result = SHELL_PROGRAM_FAILED;
 	if (application_mode && !shell_set_editor_mode(shell, true)) result = SHELL_PROGRAM_FAILED;
@@ -158,10 +199,21 @@ enum shell_program_result shell_pipeline_start_program(struct shell* shell, cons
 	size_t path_size;
 	bool selected = false;
 	bool application_mode = false;
+	cap_id_t elevated = CAP_ID_INVALID;
 	enum shell_program_result result = SHELL_PROGRAM_FAILED;
+	const char* target;
+	enum shell_sudo_target_result sudo_target = shell_sudo_target(name, argc, argv, &target);
 	if (out_process == NULL) return result;
 	*out_process = CAP_ID_INVALID;
-	if (shell == NULL || name == NULL || !executable_path(shell, name, strlen(name), path, &path_size)) return result;
+	if (sudo_target == SHELL_SUDO_MISSING_COMMAND) return SHELL_PROGRAM_SUDO_MISSING_COMMAND;
+	if (sudo_target == SHELL_SUDO_BUILTIN) return SHELL_PROGRAM_SUDO_BUILTIN;
+	if (sudo_target == SHELL_SUDO_PROGRAM) {
+		if (!sudo_context(&elevated)) return SHELL_PROGRAM_SUDO_DENIED;
+		name = target;
+		argc--;
+		argv++;
+	}
+	if (shell == NULL || name == NULL || !executable_path(shell, name, strlen(name), path, &path_size)) goto cleanup;
 	opened = vfs_open(shell->vfs_cap, path, path_size, CAP_READ | CAP_DELEGATE, &executable);
 	if (opened.transport_status == SYSCALL_STATUS_OK && opened.status == FILESYSTEM_STATUS_NOT_FOUND) {
 		result = SHELL_PROGRAM_NOT_FOUND;
@@ -174,8 +226,14 @@ enum shell_program_result shell_pipeline_start_program(struct shell* shell, cons
 	size_t exec_name_size;
 	process_name(name, strlen(name), &exec_name, &exec_name_size);
 	if (exec_name_size == 0u) goto cleanup;
-	if (program_load(SHELL_LOADER_SERVICE, executable.capability, exec_name, exec_name_size, &loaded) !=
-			SYSCALL_STATUS_OK)
+	if ((elevated == CAP_ID_INVALID
+						? program_load(SHELL_LOADER_SERVICE, executable.capability, exec_name, exec_name_size, &loaded)
+						: program_load_with_context(SHELL_LOADER_SERVICE,
+								  elevated,
+								  executable.capability,
+								  exec_name,
+								  exec_name_size,
+								  &loaded)) != SYSCALL_STATUS_OK)
 		goto cleanup;
 	(void)cap_drop(executable.capability);
 	executable.capability = CAP_ID_INVALID;
@@ -211,6 +269,7 @@ enum shell_program_result shell_pipeline_start_program(struct shell* shell, cons
 	application_mode = false;
 	result = SHELL_PROGRAM_OK;
 cleanup:
+	if (elevated != CAP_ID_INVALID) (void)cap_drop(elevated);
 	if (selected) (void)shell_tty_restore_foreground(shell->tty_cap);
 	if (application_mode) (void)shell_set_editor_mode(shell, true);
 	if (executable.capability != CAP_ID_INVALID) (void)cap_drop(executable.capability);
