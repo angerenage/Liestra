@@ -21,7 +21,7 @@ void terminal_input_destroy(struct terminal_input* input);
 /* Validate and either complete or retain one blocking Stream read. */
 bool terminal_input_read(struct terminal_input* input, const struct cap_request* call, const uint8_t* request_data);
 
-/* Discard unread bytes and cancel pending reads. */
+/* Invalidate older work, discard unread bytes, and checkpoint upstream input. */
 bool terminal_input_discard(struct terminal_input* input);
 
 /* Suppress or permit pre-edit rendering in step with the TTY's echo state. */

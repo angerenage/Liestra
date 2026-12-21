@@ -70,6 +70,7 @@ struct tty_session {
 	size_t pending_count;
 	bool locked;
 	bool transition_locked;
+	bool transition_request_busy;
 };
 
 struct foreground_monitor_argument {
@@ -104,6 +105,17 @@ static void transition_lock(struct tty_session* session) {
 
 static void transition_unlock(struct tty_session* session) {
 	__atomic_clear(&session->transition_locked, __ATOMIC_RELEASE);
+}
+
+/* Do not wait for a checkpoint that may itself be waiting for this request. */
+static bool transition_lock_request(struct tty_session* session) {
+	while (__atomic_test_and_set(&session->transition_locked, __ATOMIC_ACQUIRE)) {
+		session_lock(session);
+		bool paused = session->input_paused;
+		session_unlock(session);
+		if (paused) return false;
+	}
+	return true;
 }
 
 /* Complete one request through the session endpoint. */
@@ -495,6 +507,10 @@ static bool dispatch_read(struct tty_session* session, const struct cap_request*
 	if (request.size == 0u) return reply(call, NULL, 0u, SYSCALL_STATUS_OK);
 
 	session_lock(session);
+	if (session->input_paused) {
+		session_unlock(session);
+		return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
+	}
 	if (session->exclusive_pid != PROCESS_PID_INVALID) {
 		if (call->caller != session->exclusive_pid || call->object_id != session->exclusive_object) {
 			session_unlock(session);
@@ -544,7 +560,7 @@ static bool dispatch_write(struct tty_session* session, const struct cap_request
 			call->request_size != sizeof(request) + request.size)
 		return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 
-	transition_lock(session);
+	if (!transition_lock_request(session)) return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
 	session_lock(session);
 	bool allowed = session->exclusive_pid == PROCESS_PID_INVALID ||
 	               (call->caller == session->exclusive_pid && call->object_id == session->exclusive_object);
@@ -725,7 +741,7 @@ static bool dispatch_set_attributes(struct tty_session* session, const struct ca
 	if ((unsigned)request.action > TTY_ATTRIBUTES_FLUSH || !tty_attributes_valid(&request.attributes))
 		return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 
-	transition_lock(session);
+	if (!transition_lock_request(session)) return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
 	session_lock(session);
 	bool allowed = exclusive_access(session, call);
 	session_unlock(session);
@@ -781,7 +797,7 @@ static bool dispatch_flush(struct tty_session* session, const struct cap_request
 	if (request.queues == 0u || (request.queues & ~(TTY_FLUSH_INPUT | TTY_FLUSH_OUTPUT)) != 0u)
 		return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 
-	transition_lock(session);
+	if (!transition_lock_request(session)) return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
 	session_lock(session);
 	bool allowed = exclusive_access(session, call);
 	session_unlock(session);
@@ -889,7 +905,7 @@ static bool dispatch_acquire_exclusive(struct tty_session* session, const struct
 			info.thread_count == 0u)
 		return reply(call, NULL, 0u, SYSCALL_STATUS_DENIED);
 
-	transition_lock(session);
+	if (!transition_lock_request(session)) return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
 	session_lock(session);
 	bool available = session->exclusive_pid == PROCESS_PID_INVALID && session->next_object != UINT64_MAX;
 	session_unlock(session);
@@ -956,7 +972,7 @@ static bool dispatch_release_exclusive(struct tty_session* session, const struct
 	if (call->request_size != sizeof(struct tty_session_release_exclusive_request) || call->response_capacity != 0u)
 		return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 
-	transition_lock(session);
+	if (!transition_lock_request(session)) return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
 	session_lock(session);
 
 	bool allowed = session->exclusive_pid == call->caller && session->exclusive_object == call->object_id;
@@ -979,7 +995,7 @@ static bool dispatch_begin_foreground(struct tty_session* session, const struct 
 	memcpy(&request, data, sizeof(request));
 	if (request.process_id == PROCESS_PID_INVALID) return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 
-	transition_lock(session);
+	if (!transition_lock_request(session)) return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
 	session_lock(session);
 	if (session->foreground_pid != PROCESS_PID_INVALID || request.process_id == call->caller) {
 		session_unlock(session);
@@ -1022,7 +1038,7 @@ static bool dispatch_attach_foreground(struct tty_session* session, const struct
 			process_get_info(request.process_cap, &info) != SYSCALL_STATUS_OK || info.pid != request.process_id)
 		return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 
-	transition_lock(session);
+	if (!transition_lock_request(session)) return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
 	session_lock(session);
 	if (session->foreground_process_cap != CAP_ID_INVALID || request.process_id != session->foreground_pid ||
 			request.process_id == call->caller) {
@@ -1074,7 +1090,7 @@ static bool dispatch_restore_foreground(struct tty_session* session, const struc
 	if ((call->rights & CAP_MANAGE) == 0u) return reply(call, NULL, 0u, SYSCALL_STATUS_DENIED);
 	if (call->request_size != sizeof(struct tty_session_restore_foreground_request) || call->response_capacity != 0u)
 		return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
-	transition_lock(session);
+	if (!transition_lock_request(session)) return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
 	if (!pause_and_discard_input(session)) {
 		transition_unlock(session);
 		return reply(call, NULL, 0u, SYSCALL_STATUS_FAILED);
@@ -1161,6 +1177,68 @@ static bool dispatch_request(struct tty_session* session, const struct cap_reque
 	default:
 		return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 	}
+}
+
+/* Keep the request loop available for callbacks while a transition checkpoints input. */
+union transition_data {
+	struct tty_session_begin_foreground_request begin;
+	struct tty_session_attach_foreground_request attach;
+	struct tty_session_restore_foreground_request restore;
+	struct tty_session_set_attributes_request attributes;
+	struct tty_session_flush_request flush;
+	struct tty_session_acquire_exclusive_request acquire;
+	struct tty_session_release_exclusive_request release;
+};
+
+struct transition_request {
+	struct tty_session* session;
+	struct cap_request call;
+	union transition_data data;
+};
+
+static void transition_request_thread(void* opaque) {
+	struct transition_request* request = opaque;
+	bool success = dispatch_request(request->session, &request->call, &request->data);
+	__atomic_clear(&request->session->transition_request_busy, __ATOMIC_RELEASE);
+	if (!success) fail_session(request->session, "transition reply failed");
+	thread_exit(0u);
+}
+
+static bool dispatch_incoming(struct tty_session* session, const struct cap_request* call, const void* data) {
+	if (call->request_size < sizeof(struct tty_session_request_header) || data == NULL)
+		return dispatch_request(session, call, data);
+	struct tty_session_request_header header;
+	memcpy(&header, data, sizeof(header));
+	switch ((uint32_t)header.op) {
+	case TTY_SESSION_OP_BEGIN_FOREGROUND:
+	case TTY_SESSION_OP_ATTACH_FOREGROUND:
+	case TTY_SESSION_OP_RESTORE_FOREGROUND:
+	case TTY_SESSION_OP_SET_ATTRIBUTES:
+	case TTY_SESSION_OP_FLUSH:
+	case TTY_SESSION_OP_ACQUIRE_EXCLUSIVE:
+	case TTY_SESSION_OP_RELEASE_EXCLUSIVE:
+		break;
+	default:
+		return dispatch_request(session, call, data);
+	}
+	if (call->request_size > sizeof(union transition_data)) return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
+	while (__atomic_test_and_set(&session->transition_request_busy, __ATOMIC_ACQUIRE)) {
+		session_lock(session);
+		bool paused = session->input_paused;
+		session_unlock(session);
+		if (paused) return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
+	}
+	struct transition_request request = {.session = session, .call = *call};
+	memcpy(&request.data, data, call->request_size);
+	syscall_status_t status = process_spawn_detached_thread(session->self_cap,
+			(uintptr_t)transition_request_thread,
+			&request,
+			sizeof(request),
+			"tty transition",
+			sizeof("tty transition"));
+	if (status == SYSCALL_STATUS_OK) return true;
+	__atomic_clear(&session->transition_request_busy, __ATOMIC_RELEASE);
+	return reply(call, NULL, 0u, SYSCALL_STATUS_FAILED);
 }
 
 /* Create and advertise the public session capability. */
@@ -1253,7 +1331,8 @@ int tty_session_run(void) {
 			struct cap_request call;
 			received = false;
 			status = channel_recv(session.endpoint, &call, request_data, sizeof(request_data), &received);
-			if (status != SYSCALL_STATUS_OK || (received && !dispatch_request(&session, &call, request_data))) return 1;
+			if (status != SYSCALL_STATUS_OK || (received && !dispatch_incoming(&session, &call, request_data)))
+				return 1;
 		} while (received);
 		do {
 			struct channel_event event;

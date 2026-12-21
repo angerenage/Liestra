@@ -27,6 +27,10 @@ static char output[128];
 static size_t output_size;
 static struct exclusive_monitor_argument monitor_argument;
 static uintptr_t monitor_entry;
+static struct transition_request queued_transition;
+static uintptr_t transition_entry;
+static struct tty_session* callback_session;
+static syscall_status_t callback_write_status, callback_read_status, callback_flush_status, callback_attributes_status;
 static jmp_buf worker_return;
 
 syscall_status_t channel_reply(cap_call_id_t call, const void* data, size_t size, syscall_status_t status) {
@@ -109,9 +113,16 @@ syscall_status_t process_spawn_detached_thread(
 	(void)name;
 	(void)length;
 	cr_assert_eq(self, TEST_SELF);
-	cr_assert_eq(size, sizeof(monitor_argument));
-	memcpy(&monitor_argument, argument, size);
-	monitor_entry = entry;
+	if (entry == (uintptr_t)transition_request_thread) {
+		cr_assert_eq(size, sizeof(queued_transition));
+		memcpy(&queued_transition, argument, size);
+		transition_entry = entry;
+	}
+	else {
+		cr_assert_eq(size, sizeof(monitor_argument));
+		memcpy(&monitor_argument, argument, size);
+		monitor_entry = entry;
+	}
 	return SYSCALL_STATUS_OK;
 }
 
@@ -123,6 +134,36 @@ _Noreturn void thread_exit(uintptr_t code) {
 syscall_status_t terminal_discard_input(cap_id_t terminal) {
 	cr_assert_eq(terminal, TEST_TERMINAL);
 	discarded++;
+	if (callback_session != NULL) {
+		struct stream_write_request write = {.header = {.op = STREAM_OP_WRITE}, .size = 0u};
+		struct cap_request call = {
+			.call_id = 2u,
+			.caller = OTHER_PID,
+			.object_id = TTY_SESSION_SERVICE_OBJECT_ID,
+			.rights = TTY_SESSION_CLIENT_RIGHTS,
+			.request_size = sizeof(write),
+			.response_capacity = sizeof(struct stream_write_response)
+		};
+		cr_assert(dispatch_incoming(callback_session, &call, &write));
+		callback_write_status = reply_status;
+		struct stream_read_request read = {.header = {.op = STREAM_OP_READ}, .size = 1u};
+		call.rights = TTY_SESSION_CONTROL_RIGHTS;
+		call.request_size = sizeof(read);
+		call.response_capacity = 1u;
+		cr_assert(dispatch_incoming(callback_session, &call, &read));
+		callback_read_status = reply_status;
+		call.rights = TTY_SESSION_CLIENT_RIGHTS;
+		struct tty_session_flush_request flush = {.header = {.op = TTY_SESSION_OP_FLUSH}, .queues = TTY_FLUSH_INPUT};
+		call.request_size = sizeof(flush);
+		call.response_capacity = 0u;
+		cr_assert(dispatch_incoming(callback_session, &call, &flush));
+		callback_flush_status = reply_status;
+		struct tty_session_get_attributes_request attributes = {.header = {.op = TTY_SESSION_OP_GET_ATTRIBUTES}};
+		call.request_size = sizeof(attributes);
+		call.response_capacity = sizeof(struct tty_attributes);
+		cr_assert(dispatch_incoming(callback_session, &call, &attributes));
+		callback_attributes_status = reply_status;
+	}
 	return SYSCALL_STATUS_OK;
 }
 
@@ -314,7 +355,8 @@ static struct tty_session new_session(void) {
 	discarded = unpublished = dropped = interrupted = 0u;
 	clock_ns = 1000000000u;
 	output_size = 0u;
-	monitor_entry = 0u;
+	monitor_entry = transition_entry = 0u;
+	callback_session = NULL;
 	return session;
 }
 
@@ -630,4 +672,30 @@ Test(tty_server, interrupt_from_old_attributes_is_discarded) {
 	deliver_interrupt(&session, session.input_epoch, attributes);
 	cr_assert_eq(interrupted, 0u);
 	cr_assert_not(session.foreground_interrupt_pending);
+}
+
+Test(tty_server, upstream_callbacks_during_a_flush_do_not_block_the_request_loop, .timeout = 3) {
+	struct tty_session session = new_session();
+	struct tty_session_flush_request flush = {.header = {.op = TTY_SESSION_OP_FLUSH}, .queues = TTY_FLUSH_INPUT};
+	struct cap_request call = {
+		.call_id = 1u,
+		.caller = OWNER_PID,
+		.object_id = TTY_SESSION_SERVICE_OBJECT_ID,
+		.rights = TTY_SESSION_CLIENT_RIGHTS,
+		.request_size = sizeof(flush),
+		.response_capacity = 0u
+	};
+	callback_session = &session;
+	cr_assert(dispatch_incoming(&session, &call, &flush));
+	cr_assert_neq(transition_entry, 0u);
+	cr_assert(session.transition_request_busy);
+	if (setjmp(worker_return) == 0) ((void (*)(void*))transition_entry)(&queued_transition);
+	cr_assert_eq(callback_write_status, SYSCALL_STATUS_UNAVAILABLE);
+	cr_assert_eq(callback_read_status, SYSCALL_STATUS_UNAVAILABLE);
+	cr_assert_eq(callback_flush_status, SYSCALL_STATUS_UNAVAILABLE);
+	cr_assert_eq(callback_attributes_status, SYSCALL_STATUS_OK);
+	cr_assert_eq(reply_status, SYSCALL_STATUS_OK);
+	cr_assert_not(session.input_paused);
+	cr_assert_not(session.transition_request_busy);
+	cr_assert_eq(discarded, 1u);
 }

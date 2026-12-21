@@ -29,6 +29,8 @@
 #define TERMINAL_INPUT_BUFFER_CAPACITY (64u * 1024u)
 #define TERMINAL_INPUT_PENDING_CAPACITY 64u
 #define TERMINAL_INPUT_RETRY_DELAY_MS 100u
+#define TERMINAL_TEXT_SIGNAL_POLL_MS 10u
+#define TERMINAL_TEXT_CAP_CHECK_POLLS 10u
 #define TERMINAL_INPUT_MANAGER_PROTOCOL_VERSION_MAJOR 1u
 #define TERMINAL_INPUT_MANAGER_PROTOCOL_VERSION_MINOR 0u
 #define TERMINAL_INPUT_MANAGER_EVENT_PAGE_SIZE                                                                         \
@@ -44,6 +46,11 @@ struct pending_read {
 	size_t size;
 };
 
+struct text_connection {
+	cap_id_t capability;
+	size_t references;
+};
+
 struct terminal_input {
 	struct terminal* terminal;
 	uint8_t bytes[TERMINAL_INPUT_BUFFER_CAPACITY];
@@ -55,6 +62,13 @@ struct terminal_input {
 	bool locked;
 	bool stopping;
 	bool preedit_enabled;
+	bool cutoff_pending;
+	uint64_t generation;
+	uint64_t cutoff_sequence;
+	uint64_t cutoff_composition_id;
+	uint64_t active_source;
+	uint64_t active_composition;
+	struct text_connection* text_connection;
 	cap_id_t text_thread_cap;
 	cap_id_t pointer_thread_cap;
 	cap_id_t space_signal_cap;
@@ -73,6 +87,21 @@ static void input_lock(struct terminal_input* input) {
 
 static void input_unlock(struct terminal_input* input) {
 	__atomic_clear(&input->locked, __ATOMIC_RELEASE);
+}
+
+/* A checkpoint can outlive the worker's connection without racing cap_drop(). */
+static void text_connection_release(struct terminal_input* input, struct text_connection* connection) {
+	input_lock(input);
+	bool last = --connection->references == 0u;
+	input_unlock(input);
+	if (last) {
+		(void)cap_drop(connection->capability);
+		free(connection);
+	}
+}
+
+static bool generation_current_locked(const struct terminal_input* input, uint64_t generation) {
+	return input->generation == generation && !input->cutoff_pending;
 }
 
 static bool reply(const struct cap_request* call, const void* response, size_t response_size, syscall_status_t status) {
@@ -111,9 +140,8 @@ static bool notify_space(struct terminal_input* input) {
 	       SYSCALL_STATUS_OK;
 }
 
-static bool publish_bytes(struct terminal_input* input, const uint8_t* bytes, size_t size) {
+static bool publish_bytes(struct terminal_input* input, const uint8_t* bytes, size_t size, uint64_t generation) {
 	if (input == NULL || (size != 0u && bytes == NULL)) return false;
-	if (size != 0u && !terminal_scroll_to_bottom(input->terminal)) return false;
 	if (size > TERMINAL_INPUT_BUFFER_CAPACITY) return false;
 	for (;;) {
 		struct signal_message message;
@@ -121,6 +149,10 @@ static bool publish_bytes(struct terminal_input* input, const uint8_t* bytes, si
 
 		if (__atomic_load_n(&input->stopping, __ATOMIC_ACQUIRE)) return false;
 		input_lock(input);
+		if (!generation_current_locked(input, generation)) {
+			input_unlock(input);
+			return true;
+		}
 		service_pending_reads(input);
 		if (size <= TERMINAL_INPUT_BUFFER_CAPACITY - input->byte_count) break;
 		input_unlock(input);
@@ -128,6 +160,10 @@ static bool publish_bytes(struct terminal_input* input, const uint8_t* bytes, si
 			status = signal_wait(input->space_signal_cap, &message);
 		} while (status == SYSCALL_STATUS_INTERRUPTED && !__atomic_load_n(&input->stopping, __ATOMIC_ACQUIRE));
 		if (status != SYSCALL_STATUS_OK) return false;
+	}
+	if (size != 0u && !terminal_scroll_to_bottom(input->terminal)) {
+		input_unlock(input);
+		return false;
 	}
 	for (size_t i = 0u; i < size; i++) {
 		size_t tail = (input->byte_head + input->byte_count) % TERMINAL_INPUT_BUFFER_CAPACITY;
@@ -153,6 +189,10 @@ bool terminal_input_read(struct terminal_input* input, const struct cap_request*
 	if (request.size == 0u) return reply(call, NULL, 0u, SYSCALL_STATUS_OK);
 
 	input_lock(input);
+	if (input->cutoff_pending) {
+		input_unlock(input);
+		return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
+	}
 	service_pending_reads(input);
 	if (input->byte_count != 0u) {
 		size_t count = copy_bytes(input, response, (size_t)request.size);
@@ -175,6 +215,14 @@ bool terminal_input_read(struct terminal_input* input, const struct cap_request*
 bool terminal_input_discard(struct terminal_input* input) {
 	if (input == NULL) return false;
 	input_lock(input);
+	if (input->generation == UINT64_MAX) {
+		input_unlock(input);
+		return false;
+	}
+	uint64_t generation = ++input->generation;
+	struct text_connection* connection = input->text_connection;
+	if (connection != NULL) connection->references++;
+	input->cutoff_pending = connection != NULL;
 	memset(input->bytes, 0, sizeof(input->bytes));
 
 	input->byte_head = 0u;
@@ -185,9 +233,30 @@ bool terminal_input_discard(struct terminal_input* input) {
 		input->pending_head = (input->pending_head + 1u) % TERMINAL_INPUT_PENDING_CAPACITY;
 		input->pending_count--;
 	}
-
+	input->active_source = 0u;
+	input->active_composition = 0u;
+	bool success = terminal_set_preedit(input->terminal, NULL, 0u, 0u);
 	input_unlock(input);
-	return notify_space(input);
+	if (!notify_space(input)) success = false;
+	if (connection != NULL) {
+		struct text_input_checkpoint_response checkpoint;
+		syscall_status_t status = text_input_checkpoint(connection->capability, &checkpoint);
+		input_lock(input);
+		if (input->generation == generation) {
+			if (input->text_connection == connection && status == SYSCALL_STATUS_OK &&
+					checkpoint.sequence >= input->cutoff_sequence &&
+					checkpoint.composition_id >= input->cutoff_composition_id) {
+				input->cutoff_sequence = checkpoint.sequence;
+				input->cutoff_composition_id = checkpoint.composition_id;
+			}
+			else if (input->text_connection == connection) input->text_connection = NULL;
+			input->cutoff_pending = false;
+		}
+		input_unlock(input);
+		text_connection_release(input, connection);
+		if (!notify_space(input)) success = false;
+	}
+	return success;
 }
 
 bool terminal_input_set_preedit_enabled(struct terminal_input* input, bool enabled) {
@@ -228,7 +297,7 @@ static _Noreturn void worker_exit(struct terminal_input* input) {
 }
 
 static bool process_logical_key(struct terminal_input* input, const struct text_input_event* event, const uint8_t* text,
-		size_t text_size, bool text_generated, bool* handled);
+		size_t text_size, bool text_generated, uint64_t generation, bool* handled);
 
 static bool frame_generates_text(const struct text_input_event* events, size_t count, size_t first) {
 	uint64_t frame = events[first].frame;
@@ -239,18 +308,34 @@ static bool frame_generates_text(const struct text_input_event* events, size_t c
 	return false;
 }
 
+static bool frame_has_old_composition(
+		const struct text_input_event* events, size_t count, size_t first, uint64_t composition_cutoff) {
+	uint64_t frame = events[first].frame;
+	for (size_t i = first; i < count && events[i].frame == frame; i++)
+		if (events[i].composition_id != 0u && events[i].composition_id <= composition_cutoff) return true;
+	return false;
+}
+
 static bool process_text_events(struct terminal_input* input, const struct text_input_event* events, size_t count,
-		uint64_t* active_source, uint64_t* active_composition) {
+		uint64_t generation, uint64_t composition_cutoff) {
 	uint8_t text[CAP_MAX_RESPONSE_SIZE];
 	uint64_t frame = 0u;
 	bool key_handled = false;
 	bool text_generated = false;
 	for (size_t first = 0u; first < count;) {
+		input_lock(input);
+		bool current = generation_current_locked(input, generation);
+		input_unlock(input);
+		if (!current) return true;
 		const struct text_input_event* action = &events[first];
 		size_t last = first;
 		size_t size = 0u;
 		if (action->frame != frame) {
 			frame = action->frame;
+			if (frame_has_old_composition(events, count, first, composition_cutoff)) {
+				while (first < count && events[first].frame == frame) first++;
+				continue;
+			}
 			key_handled = false;
 			text_generated = frame_generates_text(events, count, first);
 		}
@@ -264,26 +349,39 @@ static bool process_text_events(struct terminal_input* input, const struct text_
 		if (last == count || size != action->text_total_size) return false;
 		switch (action->type) {
 		case TEXT_INPUT_EVENT_RESET:
-			if (*active_source == action->source_id) {
-				if (!terminal_set_preedit(input->terminal, NULL, 0u, 0u)) return false;
-				*active_source = 0u;
-				*active_composition = 0u;
+			input_lock(input);
+			if (!generation_current_locked(input, generation)) {
+				input_unlock(input);
+				return true;
 			}
+			if (input->active_source == action->source_id) {
+				if (!terminal_set_preedit(input->terminal, NULL, 0u, 0u)) {
+					input_unlock(input);
+					return false;
+				}
+				input->active_source = 0u;
+				input->active_composition = 0u;
+			}
+			input_unlock(input);
 			break;
 		case TEXT_INPUT_EVENT_PREEDIT:
 			input_lock(input);
+			if (!generation_current_locked(input, generation)) {
+				input_unlock(input);
+				return true;
+			}
 			if (!input->preedit_enabled) {
 				input_unlock(input);
 				break;
 			}
 			if (size == 0u) {
-				if (*active_source == action->source_id && *active_composition == action->composition_id) {
+				if (input->active_source == action->source_id && input->active_composition == action->composition_id) {
 					if (!terminal_set_preedit(input->terminal, NULL, 0u, 0u)) {
 						input_unlock(input);
 						return false;
 					}
-					*active_source = 0u;
-					*active_composition = 0u;
+					input->active_source = 0u;
+					input->active_composition = 0u;
 				}
 			}
 			else {
@@ -292,25 +390,34 @@ static bool process_text_events(struct terminal_input* input, const struct text_
 					input_unlock(input);
 					return false;
 				}
-				*active_source = action->source_id;
-				*active_composition = action->composition_id;
+				input->active_source = action->source_id;
+				input->active_composition = action->composition_id;
 			}
 			input_unlock(input);
 			break;
 		case TEXT_INPUT_EVENT_COMMIT:
-			if (*active_source == action->source_id && *active_composition == action->composition_id) {
-				if (!terminal_set_preedit(input->terminal, NULL, 0u, 0u)) return false;
-				*active_source = 0u;
-				*active_composition = 0u;
+			input_lock(input);
+			if (!generation_current_locked(input, generation)) {
+				input_unlock(input);
+				return true;
 			}
-			if (!key_handled && !publish_bytes(input, text, size)) return false;
+			if (input->active_source == action->source_id && input->active_composition == action->composition_id) {
+				if (!terminal_set_preedit(input->terminal, NULL, 0u, 0u)) {
+					input_unlock(input);
+					return false;
+				}
+				input->active_source = 0u;
+				input->active_composition = 0u;
+			}
+			input_unlock(input);
+			if (!key_handled && !publish_bytes(input, text, size, generation)) return false;
 			break;
 		case TEXT_INPUT_EVENT_DELETE_SURROUNDING:
 			/* A sequential terminal stream cannot express arbitrary surrounding-text edits. */
 			break;
 		case TEXT_INPUT_EVENT_KEY: {
 			bool handled;
-			if (!process_logical_key(input, action, text, size, text_generated, &handled)) return false;
+			if (!process_logical_key(input, action, text, size, text_generated, generation, &handled)) return false;
 			key_handled = key_handled || handled;
 			break;
 		}
@@ -322,53 +429,161 @@ static bool process_text_events(struct terminal_input* input, const struct text_
 	return true;
 }
 
+static bool wait_for_space_signal(struct terminal_input* input) {
+	struct signal_message message;
+	syscall_status_t status;
+	do {
+		status = signal_wait(input->space_signal_cap, &message);
+	} while (status == SYSCALL_STATUS_INTERRUPTED && !__atomic_load_n(&input->stopping, __ATOMIC_ACQUIRE));
+	return status == SYSCALL_STATUS_OK;
+}
+
+static syscall_status_t wait_for_text_signal(
+		struct terminal_input* input, struct text_connection* connection, cap_id_t signal_cap, uint64_t generation) {
+	unsigned polls = 0u;
+	for (;;) {
+		input_lock(input);
+		bool current = input->text_connection == connection && generation_current_locked(input, generation);
+		input_unlock(input);
+		if (!current || __atomic_load_n(&input->stopping, __ATOMIC_ACQUIRE)) return SYSCALL_STATUS_OK;
+		struct signal_message message;
+		bool received = false;
+		syscall_status_t status = signal_try_wait(signal_cap, &message, &received);
+		if (status != SYSCALL_STATUS_OK || received) return status;
+		if (polls++ % TERMINAL_TEXT_CAP_CHECK_POLLS == 0u) {
+			bool valid = false;
+			status = cap_valid(connection->capability, &valid);
+			if (status != SYSCALL_STATUS_OK) return status;
+			if (!valid) return SYSCALL_STATUS_UNAVAILABLE;
+		}
+		status = sleep_ms(TERMINAL_TEXT_SIGNAL_POLL_MS);
+		if (status != SYSCALL_STATUS_OK && status != SYSCALL_STATUS_INTERRUPTED) return status;
+	}
+}
+
+static syscall_status_t install_text_connection(struct terminal_input* input, struct text_connection* connection,
+		uint64_t* out_generation, uint64_t* out_cursor) {
+	for (;;) {
+		input_lock(input);
+		uint64_t generation = input->generation;
+		bool pending = input->cutoff_pending;
+		input_unlock(input);
+		if (__atomic_load_n(&input->stopping, __ATOMIC_ACQUIRE)) return SYSCALL_STATUS_UNAVAILABLE;
+		if (pending) {
+			if (!wait_for_space_signal(input)) return SYSCALL_STATUS_FAILED;
+			continue;
+		}
+		struct text_input_checkpoint_response checkpoint;
+		syscall_status_t status = text_input_checkpoint(connection->capability, &checkpoint);
+		if (status != SYSCALL_STATUS_OK) return status;
+		input_lock(input);
+		if (generation == input->generation && !input->cutoff_pending) {
+			input->text_connection = connection;
+			input->cutoff_sequence = checkpoint.sequence;
+			input->cutoff_composition_id = checkpoint.composition_id;
+			*out_generation = generation;
+			*out_cursor = checkpoint.sequence;
+			input_unlock(input);
+			return SYSCALL_STATUS_OK;
+		}
+		input_unlock(input);
+	}
+}
+
+static bool refresh_text_connection(struct terminal_input* input, struct text_connection* connection,
+		uint64_t* generation, uint64_t* cursor, uint64_t* composition_cutoff, bool* pending) {
+	input_lock(input);
+	bool connected = input->text_connection == connection;
+	*pending = input->cutoff_pending;
+	if (connected && !*pending && *generation != input->generation) {
+		*generation = input->generation;
+		*cursor = input->cutoff_sequence;
+	}
+	*composition_cutoff = input->cutoff_composition_id;
+	input_unlock(input);
+	return connected;
+}
+
 static void text_thread(void* opaque) {
 	struct terminal_input* input = *(struct terminal_input**)opaque;
-	uint64_t active_source = 0u;
-	uint64_t active_composition = 0u;
 	for (;;) {
 		struct registry_service_handle handle = {.capability = CAP_ID_INVALID};
 		struct registry_call_result acquired = text_input_acquire(&handle);
-		if (__atomic_load_n(&input->stopping, __ATOMIC_ACQUIRE)) thread_exit(0u);
+		if (__atomic_load_n(&input->stopping, __ATOMIC_ACQUIRE)) {
+			if (handle.capability != CAP_ID_INVALID) (void)cap_drop(handle.capability);
+			thread_exit(0u);
+		}
 		if (acquired.transport_status != SYSCALL_STATUS_OK || acquired.status != REGISTRY_STATUS_OK ||
 				!text_handle_valid(&handle)) {
 			if (handle.capability != CAP_ID_INVALID) (void)cap_drop(handle.capability);
 			if (!wait_for_retry(input)) worker_exit(input);
 			continue;
 		}
-		struct text_input_get_info_response info = {0};
+		struct text_input_get_info_response info;
 		cap_id_t signal_cap = CAP_ID_INVALID;
 		syscall_status_t status = text_input_get_info(handle.capability, &info);
 		if (status == SYSCALL_STATUS_OK) status = text_input_acquire_event_signal(handle.capability, &signal_cap);
-		uint64_t cursor = info.newest_sequence;
+		struct text_connection* connection = NULL;
+		uint64_t generation = 0u;
+		uint64_t cursor = 0u;
+		if (status == SYSCALL_STATUS_OK) {
+			connection = calloc(1u, sizeof(*connection));
+			if (connection == NULL) worker_exit(input);
+			connection->capability = handle.capability;
+			connection->references = 1u;
+			status = install_text_connection(input, connection, &generation, &cursor);
+		}
+		bool installed = status == SYSCALL_STATUS_OK;
 		while (status == SYSCALL_STATUS_OK && !__atomic_load_n(&input->stopping, __ATOMIC_ACQUIRE)) {
+			uint64_t composition_cutoff;
+			bool pending;
+			bool connected =
+					refresh_text_connection(input, connection, &generation, &cursor, &composition_cutoff, &pending);
+			if (!connected) break;
+			if (pending) {
+				if (!wait_for_space_signal(input)) status = SYSCALL_STATUS_FAILED;
+				continue;
+			}
 			struct text_input_event events[TERMINAL_TEXT_EVENT_PAGE_SIZE];
 			struct text_input_event_page page;
 			status = text_input_read_events(handle.capability, cursor, events, TERMINAL_TEXT_EVENT_PAGE_SIZE, &page);
 			if (status == SYSCALL_STATUS_UNAVAILABLE) {
-				struct signal_message message;
-				do {
-					status = signal_wait(signal_cap, &message);
-					if (__atomic_load_n(&input->stopping, __ATOMIC_ACQUIRE)) break;
-				} while (status == SYSCALL_STATUS_INTERRUPTED);
+				status = wait_for_text_signal(input, connection, signal_cap, generation);
 				continue;
 			}
 			if (status != SYSCALL_STATUS_OK) break;
 			if ((page.flags & TEXT_INPUT_READ_EVENT_FLAG_GAP) != 0u) {
-				if (!terminal_set_preedit(input->terminal, NULL, 0u, 0u)) status = SYSCALL_STATUS_FAILED;
-				active_source = 0u;
-				active_composition = 0u;
+				input_lock(input);
+				if (generation_current_locked(input, generation)) {
+					if (!terminal_set_preedit(input->terminal, NULL, 0u, 0u)) status = SYSCALL_STATUS_FAILED;
+					input->active_source = 0u;
+					input->active_composition = 0u;
+				}
+				input_unlock(input);
 			}
 			if (status == SYSCALL_STATUS_OK &&
-					!process_text_events(input, events, page.returned, &active_source, &active_composition))
+					!process_text_events(input, events, page.returned, generation, composition_cutoff))
 				status = SYSCALL_STATUS_FAILED;
-			if (status == SYSCALL_STATUS_OK) cursor = events[page.returned - 1u].sequence;
+			input_lock(input);
+			if (status == SYSCALL_STATUS_OK && generation_current_locked(input, generation) &&
+					input->text_connection == connection)
+				cursor = events[page.returned - 1u].sequence;
+			input_unlock(input);
 		}
 		if (signal_cap != CAP_ID_INVALID) (void)cap_drop(signal_cap);
-		(void)cap_drop(handle.capability);
-		if (active_source != 0u) (void)terminal_set_preedit(input->terminal, NULL, 0u, 0u);
-		active_source = 0u;
-		active_composition = 0u;
+		if (installed) {
+			input_lock(input);
+			if (input->text_connection == connection) input->text_connection = NULL;
+			if (input->active_source != 0u) (void)terminal_set_preedit(input->terminal, NULL, 0u, 0u);
+			input->active_source = 0u;
+			input->active_composition = 0u;
+			input_unlock(input);
+			text_connection_release(input, connection);
+		}
+		else {
+			free(connection);
+			(void)cap_drop(handle.capability);
+		}
 		if (__atomic_load_n(&input->stopping, __ATOMIC_ACQUIRE)) thread_exit(0u);
 		if (!wait_for_retry(input)) worker_exit(input);
 	}
@@ -736,8 +951,8 @@ static bool single_codepoint(const uint8_t* text, size_t size, uint32_t* out_cod
 	return true;
 }
 
-static bool publish_text_shortcut(
-		struct terminal_input* input, const uint8_t* text, size_t text_size, uint32_t modifiers, bool* handled) {
+static bool publish_text_shortcut(struct terminal_input* input, const uint8_t* text, size_t text_size,
+		uint32_t modifiers, uint64_t generation, bool* handled) {
 	const uint32_t shift = TEXT_INPUT_KEY_MODIFIER_LEFT_SHIFT | TEXT_INPUT_KEY_MODIFIER_RIGHT_SHIFT;
 	const uint32_t control = TEXT_INPUT_KEY_MODIFIER_LEFT_CONTROL | TEXT_INPUT_KEY_MODIFIER_RIGHT_CONTROL;
 	const uint32_t alt = TEXT_INPUT_KEY_MODIFIER_LEFT_ALT | TEXT_INPUT_KEY_MODIFIER_RIGHT_ALT;
@@ -750,9 +965,10 @@ static bool publish_text_shortcut(
 		uint8_t byte;
 
 		*handled = true;
-		if (!publish_bytes(input, &escape, 1u)) return false;
-		if ((relevant & control) != 0u && control_byte(text, text_size, &byte)) return publish_bytes(input, &byte, 1u);
-		return publish_bytes(input, text, text_size);
+		if (!publish_bytes(input, &escape, 1u, generation)) return false;
+		if ((relevant & control) != 0u && control_byte(text, text_size, &byte))
+			return publish_bytes(input, &byte, 1u, generation);
+		return publish_bytes(input, text, text_size, generation);
 	}
 	uint32_t codepoint;
 	if (!single_codepoint(text, text_size, &codepoint)) return true;
@@ -764,11 +980,11 @@ static bool publish_text_shortcut(
 			(unsigned)terminal_modifier_parameter(relevant));
 	if (length < 0 || (size_t)length >= sizeof(sequence)) return false;
 	*handled = true;
-	return publish_bytes(input, sequence, (size_t)length);
+	return publish_bytes(input, sequence, (size_t)length, generation);
 }
 
 static bool process_logical_key(struct terminal_input* input, const struct text_input_event* event, const uint8_t* text,
-		size_t text_size, bool text_generated, bool* handled) {
+		size_t text_size, bool text_generated, uint64_t generation, bool* handled) {
 	const uint32_t shift = TEXT_INPUT_KEY_MODIFIER_LEFT_SHIFT | TEXT_INPUT_KEY_MODIFIER_RIGHT_SHIFT;
 	const uint32_t control = TEXT_INPUT_KEY_MODIFIER_LEFT_CONTROL | TEXT_INPUT_KEY_MODIFIER_RIGHT_CONTROL;
 	const uint32_t command = TEXT_INPUT_KEY_MODIFIER_LEFT_ALT | TEXT_INPUT_KEY_MODIFIER_RIGHT_ALT |
@@ -782,20 +998,20 @@ static bool process_logical_key(struct terminal_input* input, const struct text_
 		if (control_byte(text, text_size, &byte)) {
 			if ((event->key_modifiers & shift) == 0u) {
 				*handled = true;
-				return publish_bytes(input, &byte, 1u);
+				return publish_bytes(input, &byte, 1u, generation);
 			}
 		}
 	}
 	if (event->key == TEXT_INPUT_KEY_TEXT) {
 		if (text_generated) return true;
-		return publish_text_shortcut(input, text, text_size, event->key_modifiers, handled);
+		return publish_text_shortcut(input, text, text_size, event->key_modifiers, generation, handled);
 	}
 	uint8_t sequence[TERMINAL_KEY_SEQUENCE_CAPACITY];
 	size_t size;
 	if (!terminal_key_sequence(event->key, event->key_modifiers, sequence, sizeof(sequence), &size)) return false;
 	if (size == 0u) return true;
 	*handled = true;
-	return publish_bytes(input, sequence, size);
+	return publish_bytes(input, sequence, size, generation);
 }
 
 struct terminal_input* terminal_input_create(struct terminal* terminal) {
@@ -803,6 +1019,7 @@ struct terminal_input* terminal_input_create(struct terminal* terminal) {
 	struct terminal_input* input = calloc(1u, sizeof(*input));
 	if (input == NULL) return NULL;
 	input->terminal = terminal;
+	input->generation = 1u;
 	input->preedit_enabled = true;
 	input->text_thread_cap = CAP_ID_INVALID;
 	input->pointer_thread_cap = CAP_ID_INVALID;

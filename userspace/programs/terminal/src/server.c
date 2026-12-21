@@ -14,6 +14,7 @@
 #include <system/channel.h>
 #include <system/process.h>
 #include <system/signal.h>
+#include <system/thread.h>
 #include <system/trace.h>
 #include <runtime/stream.h>
 
@@ -31,8 +32,53 @@ static bool reply_request(
 	return channel_reply(call->call_id, response, response_size, status) == SYSCALL_STATUS_OK;
 }
 
-static bool dispatch_request(
-		struct terminal* terminal, struct terminal_input* input, const struct cap_request* call, const uint8_t* data) {
+struct terminal_server {
+	cap_id_t self_cap;
+	cap_id_t discard_thread_cap;
+	bool discard_busy;
+};
+
+struct discard_request {
+	struct terminal_server* server;
+	struct terminal_input* input;
+	cap_call_id_t call_id;
+};
+
+static void discard_thread(void* opaque) {
+	struct discard_request* request = opaque;
+	syscall_status_t status = terminal_input_discard(request->input) ? SYSCALL_STATUS_OK : SYSCALL_STATUS_FAILED;
+	__atomic_clear(&request->server->discard_busy, __ATOMIC_RELEASE);
+	(void)channel_reply(request->call_id, NULL, 0u, status);
+	thread_exit(0u);
+}
+
+static bool dispatch_discard(
+		struct terminal_server* server, struct terminal_input* input, const struct cap_request* call) {
+	if (__atomic_test_and_set(&server->discard_busy, __ATOMIC_ACQUIRE))
+		return reply_request(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
+	if (server->discard_thread_cap != CAP_ID_INVALID) {
+		if (thread_join(server->discard_thread_cap, NULL) != SYSCALL_STATUS_OK) {
+			__atomic_clear(&server->discard_busy, __ATOMIC_RELEASE);
+			return reply_request(call, NULL, 0u, SYSCALL_STATUS_FAILED);
+		}
+		(void)cap_drop(server->discard_thread_cap);
+		server->discard_thread_cap = CAP_ID_INVALID;
+	}
+	struct discard_request request = {.server = server, .input = input, .call_id = call->call_id};
+	syscall_status_t status = process_spawn_thread(server->self_cap,
+			(uintptr_t)discard_thread,
+			&request,
+			sizeof(request),
+			"terminal input discard",
+			sizeof("terminal input discard"),
+			&server->discard_thread_cap);
+	if (status == SYSCALL_STATUS_OK) return true;
+	__atomic_clear(&server->discard_busy, __ATOMIC_RELEASE);
+	return reply_request(call, NULL, 0u, SYSCALL_STATUS_FAILED);
+}
+
+static bool dispatch_request(struct terminal_server* server, struct terminal* terminal, struct terminal_input* input,
+		const struct cap_request* call, const uint8_t* data) {
 	struct stream_request_header header;
 	struct stream_write_request request;
 	struct stream_write_response response;
@@ -131,8 +177,7 @@ static bool dispatch_request(
 		if ((call->rights & CAP_MANAGE) == 0u) return reply_request(call, NULL, 0u, SYSCALL_STATUS_DENIED);
 		if (call->request_size != sizeof(struct terminal_discard_input_request) || call->response_capacity != 0u)
 			return reply_request(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
-		if (!terminal_input_discard(input)) return reply_request(call, NULL, 0u, SYSCALL_STATUS_FAILED);
-		return reply_request(call, NULL, 0u, SYSCALL_STATUS_OK);
+		return dispatch_discard(server, input, call);
 	}
 	if (header.op == TERMINAL_OP_COPY_SELECTION) {
 		if ((call->rights & CAP_MANAGE) == 0u) return reply_request(call, NULL, 0u, SYSCALL_STATUS_DENIED);
@@ -184,6 +229,7 @@ int terminal_server_run(struct terminal* terminal, process_id_t init, cap_id_t r
 	cap_id_t activity_cap = CAP_ID_INVALID;
 	cap_id_t service_cap = CAP_ID_INVALID;
 	struct self_info self = {0};
+	struct terminal_server server = {.self_cap = CAP_ID_INVALID, .discard_thread_cap = CAP_ID_INVALID};
 	bool ready_sent = false;
 	struct terminal_input* input = NULL;
 	int result = 1;
@@ -203,7 +249,8 @@ int terminal_server_run(struct terminal* terminal, process_id_t init, cap_id_t r
 		goto cleanup;
 	}
 	ready_sent = true;
-	if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
+	server.self_cap = self.self_cap;
+	self.self_cap = CAP_ID_INVALID;
 	if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
 	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
 	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
@@ -216,7 +263,8 @@ int terminal_server_run(struct terminal* terminal, process_id_t init, cap_id_t r
 			struct cap_request call;
 			received = false;
 			status = channel_recv(endpoint, &call, request_data, sizeof(request_data), &received);
-			if (status != SYSCALL_STATUS_OK || (received && !dispatch_request(terminal, input, &call, request_data)))
+			if (status != SYSCALL_STATUS_OK ||
+					(received && !dispatch_request(&server, terminal, input, &call, request_data)))
 				goto cleanup;
 		} while (received);
 		do {
@@ -237,6 +285,12 @@ cleanup:
 	if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
 	if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
 	if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
+	if (server.discard_thread_cap != CAP_ID_INVALID) {
+		(void)thread_cancel(server.discard_thread_cap);
+		(void)thread_join(server.discard_thread_cap, NULL);
+		(void)cap_drop(server.discard_thread_cap);
+	}
+	if (server.self_cap != CAP_ID_INVALID) (void)cap_drop(server.self_cap);
 	if (endpoint != CHANNEL_ID_INVALID) (void)channel_destroy(endpoint);
 	if (service_cap != CAP_ID_INVALID) (void)cap_drop(service_cap);
 	terminal_input_destroy(input);

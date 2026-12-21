@@ -41,6 +41,26 @@ userspace_programs += terminal_elf
 
 if get_option('tests')
 	hosted_test_suites += [{
+		'name': 'terminal_input',
+		'sources': files('test/input.c'),
+		'include_directories': [include_directories('src'), terminal_private_include],
+		'dependencies': [text_input_protocol_dep, input_manager_protocol_dep, test_display_mock_dep],
+		'c_args': ['-ffunction-sections', '-fdata-sections'],
+		'link_args': ['-Wl,--gc-sections'],
+		'link_target': 'base',
+		'suites': ['unit', 'userspace'],
+	},
+	{
+		'name': 'terminal_server',
+		'sources': files('test/server.c'),
+		'include_directories': [include_directories('src'), terminal_private_include],
+		'dependencies': [test_display_mock_dep],
+		'c_args': ['-ffunction-sections', '-fdata-sections'],
+		'link_args': ['-Wl,--gc-sections'],
+		'link_target': 'base',
+		'suites': ['unit', 'userspace'],
+	},
+	{
 		'name': 'terminal_stream_access',
 		'sources': files('test/stream_access.c'),
 		'include_directories': [include_directories('src'), terminal_private_include],

@@ -6,9 +6,9 @@
 
 `terminal_input_create()` allocates a 64 KiB byte ring and creates a capacity Signal. `terminal_input_start()` starts joinable text and pointer threads. The server retains their thread capabilities and cancels and joins them during normal cleanup.
 
-Each worker discovers and acquires its service in the terminal's input context. It verifies the selector, owner, and rights, reads metadata, acquires the event Signal, and starts its cursor at the current newest sequence. Events retained before connection or reconnection are skipped.
+Each worker discovers and acquires its service in the terminal's input context. It verifies the selector, owner, and rights, reads metadata, and acquires the event Signal. The text worker obtains a checkpoint before installing a connection and starts at that sequence, the pointer worker starts at the current newest sequence. Events retained before connection or reconnection are skipped.
 
-Unavailable services and lost grants cause a 100 ms retry. A worker that cannot continue outside normal shutdown terminates the terminal process so init can restart the complete service.
+Unavailable services and lost grants cause a 100 ms retry. While idle, the text worker polls its Signal and periodically checks the service capability, so a disconnected service cannot leave it sleeping indefinitely on an old Signal. A worker that cannot continue outside normal shutdown terminates the terminal process so init can restart the complete service.
 
 ## Text frames to bytes
 
@@ -31,7 +31,11 @@ Control combinations become ordinary control bytes. The TTY line discipline inte
 
 Init grants terminal Stream authority to the TTY session. The terminal is not advertised in the registry. Ordinary clients use the TTY for metadata, clipboard, and Stream operations. Consumed and discarded terminal input bytes are cleared from the ring.
 
-`TERMINAL_OP_DISCARD_INPUT` empties the ring and replies unavailable to every pending read. The TTY session uses this boundary before changing foreground or exclusive ownership. The TTY also controls whether a text-composition preedit overlay is shown, so disabling echo hides it.
+`TERMINAL_OP_DISCARD_INPUT` advances the input generation, empties the ring, clears the preedit overlay, and replies unavailable to every pending read. A publisher checks the generation both before writing and after waking for space, so a fetched frame or blocked writer from the previous generation cannot publish afterward.
+
+The discard also obtains an upstream checkpoint before it completes. Its text sequence becomes the new cursor, and frames belonging to compositions already in progress at the checkpoint are suppressed through their completion. Suppressing the entire frame also suppresses a logical key action that would otherwise emit bytes from the old composition. The shared text and device histories remain intact for other consumers. If the checkpoint or connection fails, the terminal retires that connection and obtains a fresh checkpoint on reconnection before it publishes again.
+
+The TTY session uses this boundary before changing foreground or exclusive ownership. The TTY also controls whether a text-composition preedit overlay is shown, so disabling echo hides it.
 
 ## Pointer frames
 
