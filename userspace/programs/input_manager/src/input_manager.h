@@ -6,6 +6,7 @@
 
 #include <base/channel.h>
 #include <base/process.h>
+#include <base/syscall.h>
 
 #include <protocol/input.h>
 #include <protocol/input_manager.h>
@@ -48,6 +49,7 @@ struct managed_input_source {
 	bool dead;
 	bool stopping;
 	bool output_busy;
+	bool read_busy;
 	uint64_t identity_revision;
 	uint64_t quarantine_revision;
 };
@@ -66,6 +68,8 @@ struct input_manager {
 	bool registry_dirty;
 	bool registry_failed;
 	bool locked;
+	bool processing_locked;
+	bool checkpoint_busy;
 	uint64_t registry_revision;
 	uint64_t quarantine_revision;
 	size_t quarantine_count;
@@ -91,6 +95,9 @@ void input_manager_lock(struct input_manager* manager);
 
 /* Release serialized manager access. */
 void input_manager_unlock(struct input_manager* manager);
+
+/* Synchronize with retained source events and snapshot the aggregate stream. */
+syscall_status_t input_manager_get_checkpoint(struct input_manager* manager, uint64_t* out_sequence);
 
 /* Start the aggregate capability server on a detached thread. */
 bool input_manager_server_start(struct input_manager* manager);

@@ -5,6 +5,19 @@
 #include <system/capability.h>
 #include <runtime/input_manager.h>
 
+syscall_status_t input_manager_checkpoint(cap_id_t manager_cap, uint64_t* out_sequence) {
+	const struct input_manager_checkpoint_request request = {.header = {.op = INPUT_MANAGER_OP_CHECKPOINT}};
+	struct input_manager_checkpoint_response response;
+	size_t response_size = 0u;
+	if (manager_cap == CAP_ID_INVALID || out_sequence == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
+	syscall_status_t status =
+			cap_call(manager_cap, &request, sizeof(request), &response, sizeof(response), &response_size);
+	if (status != SYSCALL_STATUS_OK) return status;
+	if (response_size != sizeof(response)) return SYSCALL_STATUS_FAILED;
+	*out_sequence = response.sequence;
+	return SYSCALL_STATUS_OK;
+}
+
 static bool device_class_valid(enum input_device_class device_class) {
 	return device_class > INPUT_DEVICE_CLASS_INVALID && device_class <= INPUT_DEVICE_CLASS_OTHER;
 }

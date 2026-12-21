@@ -58,6 +58,14 @@ void input_manager_unlock(struct input_manager* manager) {
 	__atomic_clear(&manager->locked, __ATOMIC_RELEASE);
 }
 
+static void processing_lock(struct input_manager* manager) {
+	while (__atomic_test_and_set(&manager->processing_locked, __ATOMIC_ACQUIRE)) __asm__ volatile("" ::: "memory");
+}
+
+static void processing_unlock(struct input_manager* manager) {
+	__atomic_clear(&manager->processing_locked, __ATOMIC_RELEASE);
+}
+
 static bool wake_manager(struct input_manager* manager) {
 	struct signal_send_response response;
 	return signal_send(manager->activity_cap, 1u, 0u, 0u, 0u, SIGNAL_SEND_FLAG_COALESCE, &response) ==
@@ -66,13 +74,11 @@ static bool wake_manager(struct input_manager* manager) {
 
 static bool notify_consumers(struct input_manager* manager) {
 	struct signal_send_response response;
-	return signal_send(manager->event_signal_cap,
-				   manager->next_sequence - 1u,
-				   0u,
-				   0u,
-				   0u,
-				   SIGNAL_SEND_FLAG_COALESCE,
-				   &response) == SYSCALL_STATUS_OK;
+	input_manager_lock(manager);
+	uint64_t newest = manager->next_sequence - 1u;
+	input_manager_unlock(manager);
+	return signal_send(manager->event_signal_cap, newest, 0u, 0u, 0u, SIGNAL_SEND_FLAG_COALESCE, &response) ==
+	       SYSCALL_STATUS_OK;
 }
 
 static size_t event_index(const struct input_manager* manager, size_t offset) {
@@ -672,6 +678,7 @@ static bool reconcile_sources(struct input_manager* manager) {
 
 enum drain_result {
 	DRAIN_RESULT_OK,
+	DRAIN_RESULT_RETRY,
 	DRAIN_RESULT_PROVIDER_FAILED,
 	DRAIN_RESULT_MANAGER_FAILED,
 };
@@ -697,15 +704,24 @@ static enum drain_result append_source_controls(struct input_manager* manager, s
 	return DRAIN_RESULT_OK;
 }
 
-static enum drain_result drain_source(struct input_manager* manager, struct managed_input_source* source) {
+static enum drain_result drain_source_impl(
+		struct input_manager* manager, struct managed_input_source* source, bool bounded) {
 	struct input_event events[INPUT_MANAGER_MAXIMUM_FRAME_EVENTS];
+	uint64_t through = 0u;
+	bool captured = false;
 	for (;;) {
 		struct input_event_page page;
 		syscall_status_t status =
 				input_read_events(source->input_cap, source->cursor, events, INPUT_MANAGER_MAXIMUM_FRAME_EVENTS, &page);
 		if (status == SYSCALL_STATUS_UNAVAILABLE)
-			return source->pending_count == 0u ? DRAIN_RESULT_OK : DRAIN_RESULT_PROVIDER_FAILED;
+			return source->pending_count == 0u && (!captured || source->cursor >= through)
+						   ? DRAIN_RESULT_OK
+						   : DRAIN_RESULT_PROVIDER_FAILED;
 		if (status != SYSCALL_STATUS_OK) return DRAIN_RESULT_PROVIDER_FAILED;
+		if (bounded && !captured) {
+			through = page.newest_sequence;
+			captured = true;
+		}
 		bool gap = (page.flags & INPUT_READ_EVENT_FLAG_GAP) != 0u;
 		if (!gap && events[0].sequence != source->cursor + 1u) return DRAIN_RESULT_PROVIDER_FAILED;
 		if (gap && events[0].sequence <= source->cursor + 1u) return DRAIN_RESULT_PROVIDER_FAILED;
@@ -715,9 +731,19 @@ static enum drain_result drain_source(struct input_manager* manager, struct mana
 			source->last_frame = 0u;
 			enum drain_result result = append_source_reset(manager, source, timestamp_now());
 			if (result != DRAIN_RESULT_OK) return result;
+			if (bounded && page.oldest_sequence > through) {
+				source->cursor = page.oldest_sequence - 1u;
+				__atomic_store_n(&source->dirty, true, __ATOMIC_RELEASE);
+				return wake_manager(manager) ? DRAIN_RESULT_OK : DRAIN_RESULT_MANAGER_FAILED;
+			}
 		}
 		for (size_t i = 0u; i < page.returned; i++) {
 			const struct input_event* event = &events[i];
+			if (bounded && event->sequence > through) {
+				__atomic_store_n(&source->dirty, true, __ATOMIC_RELEASE);
+				if (!wake_manager(manager)) return DRAIN_RESULT_MANAGER_FAILED;
+				return source->pending_count == 0u ? DRAIN_RESULT_OK : DRAIN_RESULT_PROVIDER_FAILED;
+			}
 			if (i != 0u && event->sequence != source->cursor + 1u) return DRAIN_RESULT_PROVIDER_FAILED;
 			if (event->timestamp_ns < source->last_timestamp_ns) return DRAIN_RESULT_PROVIDER_FAILED;
 			source->cursor = event->sequence;
@@ -761,10 +787,68 @@ static enum drain_result drain_source(struct input_manager* manager, struct mana
 				if (result != DRAIN_RESULT_OK) return result;
 			}
 		}
-		if (source->cursor == page.newest_sequence) {
+		if ((bounded && source->cursor >= through) || source->cursor == page.newest_sequence) {
+			if (bounded && source->cursor < page.newest_sequence) {
+				__atomic_store_n(&source->dirty, true, __ATOMIC_RELEASE);
+				if (!wake_manager(manager)) return DRAIN_RESULT_MANAGER_FAILED;
+			}
 			return source->pending_count == 0u ? DRAIN_RESULT_OK : DRAIN_RESULT_PROVIDER_FAILED;
 		}
 	}
+}
+
+static enum drain_result drain_source(
+		struct input_manager* manager, struct managed_input_source* source, bool bounded) {
+	input_manager_lock(manager);
+	if (__atomic_load_n(&source->output_busy, __ATOMIC_ACQUIRE) || source->read_busy) {
+		input_manager_unlock(manager);
+		return DRAIN_RESULT_RETRY;
+	}
+	source->read_busy = true;
+	input_manager_unlock(manager);
+	enum drain_result result = drain_source_impl(manager, source, bounded);
+	input_manager_lock(manager);
+	source->read_busy = false;
+	input_manager_unlock(manager);
+	return result;
+}
+
+syscall_status_t input_manager_get_checkpoint(struct input_manager* manager, uint64_t* out_sequence) {
+	if (manager == NULL || out_sequence == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
+	processing_lock(manager);
+	if (__atomic_load_n(&manager->registry_failed, __ATOMIC_ACQUIRE) ||
+			__atomic_load_n(&manager->registry_dirty, __ATOMIC_ACQUIRE)) {
+		processing_unlock(manager);
+		return SYSCALL_STATUS_UNAVAILABLE;
+	}
+	for (struct managed_input_source* source = manager->sources; source != NULL; source = source->next) {
+		if (!source->active) continue;
+		bool valid = false;
+		if (__atomic_load_n(&source->output_busy, __ATOMIC_ACQUIRE) ||
+				__atomic_load_n(&source->dead, __ATOMIC_ACQUIRE) ||
+				cap_valid(source->input_cap, &valid) != SYSCALL_STATUS_OK || !valid) {
+			processing_unlock(manager);
+			return SYSCALL_STATUS_UNAVAILABLE;
+		}
+		enum drain_result result = drain_source(manager, source, true);
+		if (result != DRAIN_RESULT_OK) {
+			if (result == DRAIN_RESULT_PROVIDER_FAILED) {
+				__atomic_store_n(&source->dead, true, __ATOMIC_RELEASE);
+				(void)wake_manager(manager);
+			}
+			processing_unlock(manager);
+			return result == DRAIN_RESULT_MANAGER_FAILED ? SYSCALL_STATUS_FAILED : SYSCALL_STATUS_UNAVAILABLE;
+		}
+	}
+	if (__atomic_load_n(&manager->registry_dirty, __ATOMIC_ACQUIRE)) {
+		processing_unlock(manager);
+		return SYSCALL_STATUS_UNAVAILABLE;
+	}
+	input_manager_lock(manager);
+	*out_sequence = manager->next_sequence - 1u;
+	input_manager_unlock(manager);
+	processing_unlock(manager);
+	return SYSCALL_STATUS_OK;
 }
 
 static bool process_dirty_sources(struct input_manager* manager) {
@@ -776,7 +860,11 @@ static bool process_dirty_sources(struct input_manager* manager) {
 			continue;
 		}
 		if (!__atomic_exchange_n(&source->dirty, false, __ATOMIC_ACQ_REL)) continue;
-		enum drain_result result = drain_source(manager, source);
+		enum drain_result result = drain_source(manager, source, false);
+		if (result == DRAIN_RESULT_RETRY) {
+			__atomic_store_n(&source->dirty, true, __ATOMIC_RELEASE);
+			continue;
+		}
 		if (result == DRAIN_RESULT_MANAGER_FAILED) return false;
 		if (result == DRAIN_RESULT_PROVIDER_FAILED && !deactivate_source(manager, source, true)) return false;
 	}
@@ -885,20 +973,21 @@ int input_manager_run(struct input_manager* manager) {
 	if (manager == NULL) return 1;
 	for (;;) {
 		if (__atomic_load_n(&manager->registry_failed, __ATOMIC_ACQUIRE)) return 1;
-		if (__atomic_exchange_n(&manager->registry_dirty, false, __ATOMIC_ACQ_REL) && !reconcile_sources(manager))
-			return 1;
-		if (!process_dirty_sources(manager)) return 1;
-		if (__atomic_load_n(&manager->registry_dirty, __ATOMIC_ACQUIRE)) continue;
-		bool source_dirty = false;
-		for (struct managed_input_source* source = manager->sources; source != NULL; source = source->next) {
+		processing_lock(manager);
+		bool success = true;
+		if (__atomic_exchange_n(&manager->registry_dirty, false, __ATOMIC_ACQ_REL))
+			success = reconcile_sources(manager);
+		if (success) success = process_dirty_sources(manager);
+		bool again = __atomic_load_n(&manager->registry_dirty, __ATOMIC_ACQUIRE);
+		for (struct managed_input_source* source = manager->sources; !again && source != NULL; source = source->next) {
 			if (source->active && !__atomic_load_n(&source->output_busy, __ATOMIC_ACQUIRE) &&
 					(__atomic_load_n(&source->dirty, __ATOMIC_ACQUIRE) ||
-							__atomic_load_n(&source->dead, __ATOMIC_ACQUIRE))) {
-				source_dirty = true;
-				break;
-			}
+							__atomic_load_n(&source->dead, __ATOMIC_ACQUIRE)))
+				again = true;
 		}
-		if (source_dirty) continue;
+		processing_unlock(manager);
+		if (!success) return 1;
+		if (again) continue;
 		struct signal_message activity;
 		syscall_status_t status = signal_wait(manager->activity_cap, &activity);
 		if (status != SYSCALL_STATUS_OK && status != SYSCALL_STATUS_INTERRUPTED) return 1;

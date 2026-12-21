@@ -19,6 +19,9 @@ struct input_manager_event_page {
 /* Read aggregate metadata and the current coherent topology cursor. */
 syscall_status_t input_manager_get_info(cap_id_t manager_cap, struct input_manager_get_info_response* out_info);
 
+/* Obtain a non-consuming cutoff including retained source events. */
+syscall_status_t input_manager_checkpoint(cap_id_t manager_cap, uint64_t* out_sequence);
+
 /* Enumerate one page of sources from an exact topology generation. */
 syscall_status_t input_manager_enumerate_sources(cap_id_t manager_cap, uint64_t topology_generation, uint64_t offset,
 		struct input_manager_source* sources, size_t capacity, size_t* out_returned, uint64_t* out_total);

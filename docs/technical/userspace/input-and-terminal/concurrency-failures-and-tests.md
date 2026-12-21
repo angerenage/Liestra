@@ -6,7 +6,7 @@ Init starts the terminal, input manager, keyboard controller, and text input in 
 
 ## Locking and state ownership
 
-The input manager's main thread owns discovery and upstream cursors. Its server thread reads topology and history under `input_manager.lock`. Registry and source waiters only modify atomic dirty, dead, and revision fields before sending a private wakeup.
+The input manager's main thread and checkpoint worker serialize discovery, source processing, and upstream cursors with `processing_locked`. Its server thread reads topology and history under `input_manager.lock`. Registry and source waiters only modify atomic dirty, dead, and revision fields before sending a private wakeup. A source read and an output call to the same provider cannot be in flight through the manager at the same time.
 
 The keyboard controller follows the same model, with a repeat thread that updates timers and appends events under `keyboard_controller.lock`. A retry thread delays manager attachment and LED retries without blocking the main loop. The main thread owns manager connection, reconciliation, and LED routing.
 

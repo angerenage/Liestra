@@ -919,7 +919,7 @@ foreach t : test_suites
 		link_with: test_link_with,
 		link_whole: t.get('link_whole', []),
 		c_args: test_common_c_args + t.get('c_args', []),
-		link_args: test_common_link_args,
+		link_args: test_common_link_args + t.get('link_args', []),
 		install: false,
 	)
 

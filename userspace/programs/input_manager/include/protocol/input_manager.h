@@ -78,11 +78,21 @@ enum input_manager_op {
 	INPUT_MANAGER_OP_ACQUIRE_EVENT_SIGNAL,
 	INPUT_MANAGER_OP_READ_OUTPUT_DESCRIPTORS,
 	INPUT_MANAGER_OP_SET_OUTPUTS,
+	INPUT_MANAGER_OP_CHECKPOINT,
 };
 
 /* Common operation header for aggregate input requests. */
 struct input_manager_request_header {
 	enum input_manager_op op;
+};
+
+/* Snapshot the aggregate stream after processing attached sources' retained events. */
+struct input_manager_checkpoint_request {
+	struct input_manager_request_header header;
+};
+
+struct input_manager_checkpoint_response {
+	uint64_t sequence;
 };
 
 /* Request aggregate metadata and a coherent topology cursor. */

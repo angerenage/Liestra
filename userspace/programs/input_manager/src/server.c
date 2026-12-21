@@ -259,7 +259,7 @@ static bool dispatch_set_outputs(
 		return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
 	}
 	struct managed_input_source* source = find_active_source(manager, request->source_id);
-	if (source == NULL) {
+	if (source == NULL || source->read_busy || __atomic_load_n(&source->output_busy, __ATOMIC_ACQUIRE)) {
 		input_manager_unlock(manager);
 		return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
 	}
@@ -291,6 +291,42 @@ static bool dispatch_set_outputs(
 	return reply(call, NULL, 0u, status);
 }
 
+struct checkpoint_argument {
+	struct input_manager* manager;
+	cap_call_id_t call_id;
+};
+
+static void checkpoint_thread(void* opaque) {
+	const struct checkpoint_argument* argument = opaque;
+	struct input_manager_checkpoint_response response;
+	syscall_status_t status = input_manager_get_checkpoint(argument->manager, &response.sequence);
+	__atomic_clear(&argument->manager->checkpoint_busy, __ATOMIC_RELEASE);
+	(void)channel_reply(argument->call_id,
+			status == SYSCALL_STATUS_OK ? &response : NULL,
+			status == SYSCALL_STATUS_OK ? sizeof(response) : 0u,
+			status);
+	thread_exit(0u);
+}
+
+static bool dispatch_checkpoint(struct input_manager* manager, const struct cap_request* call) {
+	if (call->request_size != sizeof(struct input_manager_checkpoint_request) ||
+			call->response_capacity < sizeof(struct input_manager_checkpoint_response))
+		return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
+	if (__atomic_load_n(&manager->processing_locked, __ATOMIC_ACQUIRE) ||
+			__atomic_test_and_set(&manager->checkpoint_busy, __ATOMIC_ACQUIRE))
+		return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
+	const struct checkpoint_argument argument = {.manager = manager, .call_id = call->call_id};
+	syscall_status_t status = process_spawn_detached_thread(manager->self_cap,
+			(uintptr_t)checkpoint_thread,
+			&argument,
+			sizeof(argument),
+			"input checkpoint",
+			sizeof("input checkpoint"));
+	if (status == SYSCALL_STATUS_OK) return true;
+	__atomic_clear(&manager->checkpoint_busy, __ATOMIC_RELEASE);
+	return reply(call, NULL, 0u, status);
+}
+
 static bool dispatch(struct input_manager* manager, const struct cap_request* call, const void* request_data,
 		void* response_buffer) {
 	struct input_manager_request_header header;
@@ -318,6 +354,8 @@ static bool dispatch(struct input_manager* manager, const struct cap_request* ca
 		return dispatch_read_output_descriptors(manager, call, request_data, response_buffer);
 	case INPUT_MANAGER_OP_SET_OUTPUTS:
 		return dispatch_set_outputs(manager, call, request_data);
+	case INPUT_MANAGER_OP_CHECKPOINT:
+		return dispatch_checkpoint(manager, call);
 	default:
 		return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 	}

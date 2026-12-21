@@ -1,4 +1,5 @@
 input_manager_include = include_directories('include')
+input_manager_protocol_dep = declare_dependency(include_directories : input_manager_include)
 
 input_manager_client = static_library('input_manager_client',
 	sources : files('lib/input_manager.c'),
@@ -30,3 +31,16 @@ input_manager_elf = executable('input_manager.elf',
 )
 
 userspace_programs += input_manager_elf
+
+if get_option('tests')
+	hosted_test_suites += [{
+		'name': 'input_manager_checkpoint',
+		'sources': files('test/checkpoint.c'),
+		'include_directories': [include_directories('src'), input_manager_include],
+		'dependencies': [registry_protocol_dep, test_display_mock_dep],
+		'c_args': ['-ffunction-sections', '-fdata-sections'],
+		'link_args': ['-Wl,--gc-sections'],
+		'link_target': 'base',
+		'suites': ['unit', 'userspace'],
+	}]
+endif
