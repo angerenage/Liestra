@@ -27,7 +27,7 @@ if get_option('tests')
 	hosted_test_suites += [{
 		'name': 'login_auth',
 		'sources': files('test/auth.c', 'src/auth.c'),
-		'include_directories': [include_directories('../../include', 'src')],
+		'include_directories': [include_directories('src')],
 		'dependencies': [identity_manager_protocol_dep, session_manager_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
@@ -35,16 +35,16 @@ if get_option('tests')
 	{
 		'name': 'login_tty',
 		'sources': files('test/tty.c', 'src/tty.c'),
-		'include_directories': [include_directories('../../include', 'src')],
+		'include_directories': [include_directories('src')],
 		'dependencies': [tty_session_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
 	},
 	{
 		'name': 'login_frontend',
-		'sources': files('test/frontend.c', 'src/frontend.c', '../../../test/mocks/base/display.c'),
-		'include_directories': [include_directories('../../include', 'src')],
-		'dependencies': [session_manager_protocol_dep],
+		'sources': files('test/frontend.c', 'src/frontend.c'),
+		'include_directories': [include_directories('src')],
+		'dependencies': [session_manager_protocol_dep, test_display_mock_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
 	}]

@@ -29,7 +29,7 @@ if get_option('tests')
 	hosted_test_suites += [{
 		'name': 'shell_tty',
 		'sources': files('test/tty.c', 'src/tty.c'),
-		'include_directories': [include_directories('../../include', 'src')],
+		'include_directories': [include_directories('src')],
 		'dependencies': [tty_session_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],

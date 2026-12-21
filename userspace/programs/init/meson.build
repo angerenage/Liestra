@@ -28,15 +28,14 @@ userspace_programs += init_elf
 if get_option('tests')
 	hosted_test_suites += [{
 		'name': 'init_output_stream',
-		'sources': files('test/output_stream.c', '../../../test/mocks/base/display.c'),
-		'include_directories': [include_directories('../../include')],
+		'sources': files('test/output_stream.c'),
+		'dependencies': [test_display_mock_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
 	},
 	{
 		'name': 'init_identity',
 		'sources': files('test/identity.c', 'src/identity.c'),
-		'include_directories': [include_directories('../../include')],
 		'dependencies': [identity_manager_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
@@ -44,7 +43,6 @@ if get_option('tests')
 	{
 		'name': 'init_terminal',
 		'sources': files('test/terminal.c', 'src/terminal.c'),
-		'include_directories': [include_directories('../../include')],
 		'dependencies': [terminal_private_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
@@ -52,7 +50,6 @@ if get_option('tests')
 	{
 		'name': 'init_session',
 		'sources': files('test/session.c', 'src/session.c'),
-		'include_directories': [include_directories('../../include')],
 		'dependencies': [context_manager_protocol_dep, identity_manager_protocol_dep, session_manager_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
@@ -64,7 +61,6 @@ if get_option('tests')
 			'src/arguments.c',
 			'src/supervisor_policy.c',
 		),
-		'include_directories': [include_directories('../../include')],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
 	}]

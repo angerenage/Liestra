@@ -1,10 +1,11 @@
 context_manager_include = include_directories('include')
 context_manager_protocol_dep = declare_dependency(include_directories : context_manager_include)
+context_manager_client_sources = files('lib/context_manager.c')
 
 context_manager_client = static_library('context_manager_client',
-	sources : files('lib/context_manager.c'),
+	sources : context_manager_client_sources,
 	c_args : userspace_c_args,
-	include_directories : [userspace_runtime_inc, context_manager_include],
+	include_directories : [userspace_inc, context_manager_include],
 	pic : false,
 	install : false,
 )
@@ -29,10 +30,15 @@ context_manager_elf = executable('context_manager.elf',
 userspace_programs += context_manager_elf
 
 if get_option('tests')
+	context_manager_host_client_dep = declare_dependency(
+		sources : context_manager_client_sources,
+		dependencies : context_manager_protocol_dep,
+	)
+
 	hosted_test_suites += [{
 		'name': 'context_manager_creation',
 		'sources': files('test/creation.c', 'src/server.c'),
-		'include_directories': [include_directories('../../include', 'src')],
+		'include_directories': [include_directories('src')],
 		'dependencies': [registry_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],

@@ -3,7 +3,7 @@ device_manager_include = include_directories('include')
 device_client = static_library('device_client',
 	sources : files('lib/device.c', 'lib/manager.c'),
 	c_args : userspace_c_args,
-	include_directories : [userspace_runtime_inc, device_manager_include],
+	include_directories : [userspace_inc, device_manager_include],
 	pic : false,
 	install : false,
 )
@@ -42,16 +42,16 @@ if get_option('tests')
 	hosted_test_suites += [{
 		'name': 'device_manager_group_contexts',
 		'sources': files('test/group_contexts.c', 'src/group_context.c'),
-		'include_directories': [include_directories('../../include'), device_manager_include],
+		'include_directories': [device_manager_include],
 		'dependencies': [identity_manager_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
 	}]
 	hosted_test_suites += [{
 		'name': 'device_manager_catalog',
-		'sources': files('test/catalog.c', 'src/driver.c', '../../../test/mocks/base/display.c'),
-		'include_directories': [include_directories('../../include'), device_manager_include],
-		'dependencies': [vfs_protocol_dep],
+		'sources': files('test/catalog.c', 'src/driver.c'),
+		'include_directories': [device_manager_include],
+		'dependencies': [vfs_protocol_dep, test_display_mock_dep],
 		'link_target': 'libyaml',
 		'suites': ['unit', 'userspace'],
 	}]
@@ -61,7 +61,7 @@ if get_option('tests')
 			'test/state.c',
 			'src/device.c',
 		),
-		'include_directories': [include_directories('../../include'), device_manager_include],
+		'include_directories': [device_manager_include],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
 	}]

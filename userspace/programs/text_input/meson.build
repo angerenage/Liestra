@@ -7,7 +7,7 @@ text_input_protocol_dep = declare_dependency(
 text_input_client = static_library('text_input_client',
 	sources : files('lib/text_input.c'),
 	c_args : userspace_c_args,
-	include_directories : [userspace_runtime_inc, text_input_include],
+	include_directories : [userspace_inc, text_input_include],
 	dependencies : userspace_utf8proc_dep,
 	pic : false,
 	install : false,

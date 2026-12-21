@@ -7,7 +7,7 @@ session_manager_protocol_dep = declare_dependency(
 session_manager_client = static_library('session_manager_client',
 	sources : files('session_manager.c'),
 	c_args : userspace_c_args,
-	include_directories : [userspace_runtime_inc, session_manager_include],
+	include_directories : [userspace_inc, session_manager_include],
 	pic : false,
 	install : false,
 )

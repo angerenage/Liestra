@@ -19,16 +19,16 @@ userspace_programs += session_manager_elf
 if get_option('tests')
 	hosted_test_suites += [{
 		'name': 'session_credentials',
-		'sources': files('test/credentials.c', 'src/credentials.c', '../../../test/mocks/base/display.c') + argon2_sources,
-		'include_directories': [include_directories('../../include', 'src'), argon2_inc],
-		'c_args': ['-DARGON2_NO_THREADS'],
+		'sources': files('test/credentials.c', 'src/credentials.c'),
+		'include_directories': [include_directories('src')],
+		'dependencies': [argon2_hosted_dep, test_display_mock_dep],
 		'link_target': 'libyaml',
 		'suites': ['unit', 'userspace'],
 	},
 	{
 		'name': 'session_server',
 		'sources': files('test/server.c', 'src/server.c'),
-		'include_directories': [include_directories('../../include', 'src')],
+		'include_directories': [include_directories('src')],
 		'dependencies': [context_manager_protocol_dep, identity_manager_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
@@ -36,7 +36,7 @@ if get_option('tests')
 	{
 		'name': 'session_client',
 		'sources': files('test/client.c', 'lib/session_manager.c'),
-		'include_directories': [include_directories('../../include'), session_manager_include],
+		'include_directories': [session_manager_include],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
 	}]

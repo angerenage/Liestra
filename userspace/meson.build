@@ -1,7 +1,6 @@
-userspace_libc_inc = include_directories('../include/libc', '../include', 'include')
-userspace_system_inc = include_directories('../include/libc', '../include', 'include')
-userspace_runtime_inc = include_directories('../include/libc', '../include', 'include')
 userspace_inc = include_directories('../include/libc', '../include', 'include')
+userspace_hosted_inc = include_directories('include')
+userspace_runtime_internal_dep = declare_dependency(include_directories : include_directories('runtime'))
 
 userspace_linker_file = meson.current_source_dir() + '/linker.ld'
 
@@ -106,7 +105,7 @@ endif
 userspace_libc = static_library('userspace_libc',
 	sources : base_libc_sources + userspace_libc_sources + userspace_base_sources + [userspace_setjmp_object],
 	c_args : userspace_c_args,
-	include_directories : userspace_libc_inc,
+	include_directories : userspace_inc,
 	pic : false,
 	install : false,
 )
@@ -114,7 +113,7 @@ userspace_libc = static_library('userspace_libc',
 userspace_system = static_library('userspace_system',
 	sources : userspace_system_sources,
 	c_args : userspace_c_args,
-	include_directories : userspace_system_inc,
+	include_directories : userspace_inc,
 	pic : false,
 	install : false,
 )
@@ -124,8 +123,8 @@ subdir('programs/vfs/lib')
 userspace_runtime = static_library('userspace_runtime',
 	sources : userspace_runtime_sources,
 	c_args : userspace_c_args,
-	include_directories : userspace_runtime_inc,
-	dependencies : vfs_protocol_dep,
+	include_directories : userspace_inc,
+	dependencies : vfs_dep,
 	pic : false,
 	install : false,
 )
@@ -133,7 +132,7 @@ userspace_runtime = static_library('userspace_runtime',
 userspace_crt = static_library('userspace_crt',
 	sources : userspace_crt_sources,
 	c_args : userspace_c_args,
-	include_directories : userspace_runtime_inc,
+	include_directories : userspace_inc,
 	pic : false,
 	install : false,
 )
@@ -147,7 +146,6 @@ userspace_link_libs = [
 userspace_programs = []
 
 subdir('programs/registry/lib')
-userspace_link_libs += vfs_client
 subdir('programs/context_manager')
 subdir('programs/session_manager/lib')
 subdir('programs/identity_manager')

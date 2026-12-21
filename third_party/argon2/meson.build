@@ -21,4 +21,12 @@ userspace_argon2_dep = declare_dependency(
 	include_directories : argon2_inc
 )
 
+if get_option('tests')
+	argon2_hosted_dep = declare_dependency(
+		sources : argon2_sources,
+		include_directories : argon2_inc,
+		compile_args : ['-DARGON2_NO_THREADS'],
+	)
+endif
+
 license_files += [[files('argon2/LICENSE')[0], 'Argon2/LICENSE.txt']]

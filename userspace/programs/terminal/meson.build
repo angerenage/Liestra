@@ -3,7 +3,7 @@ terminal_private_include = include_directories('private')
 terminal_client = static_library('terminal_client',
 	sources : files('lib/terminal.c'),
 	c_args : userspace_c_args,
-	include_directories : [userspace_runtime_inc, terminal_private_include],
+	include_directories : [userspace_inc, terminal_private_include],
 	pic : false,
 	install : false,
 )
@@ -50,7 +50,7 @@ if get_option('tests')
 	{
 		'name': 'terminal_bootstrap',
 		'sources': files('test/bootstrap.c', 'src/bootstrap.c'),
-		'include_directories': [include_directories('../../include', 'src'), terminal_private_include],
+		'include_directories': [include_directories('src'), terminal_private_include],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
 	}]

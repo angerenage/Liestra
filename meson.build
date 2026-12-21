@@ -74,6 +74,7 @@ subdir('core')
 subdir('boot')
 subdir('firmware')
 subdir('platforms/' + platform)
+
 subdir('third_party/utf8proc')
 subdir('third_party/libyaml')
 subdir('third_party/argon2')
@@ -82,6 +83,10 @@ subdir('third_party/commit_mono')
 subdir('third_party/freetype')
 subdir('third_party/qrcodegen')
 subdir('third_party/uacpi')
+
+if get_option('tests')
+	subdir('test/mocks')
+endif
 subdir('userspace')
 subdir('kernel')
 

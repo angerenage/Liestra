@@ -68,31 +68,11 @@ base_format_test_lib = static_library(
 	install: false,
 )
 
-hal_mock_sources = files(
-	'mocks/base/heap.c',
-	'mocks/base/heap_hooks.c',
-	'mocks/base/display.c',
-	'mocks/hal/cache.c',
-	'mocks/hal/clock.c',
-	'mocks/hal/cpu.c',
-	'mocks/hal/hcf.c',
-	'mocks/hal/interrupts.c',
-	'mocks/hal/iommu.c',
-	'mocks/hal/paging.c',
-	'mocks/hal/userspace.c',
-	'mocks/kernel/boot.c',
-)
-if platform == 'pc_x86_64'
-	hal_mock_sources += files(
-		'mocks/base/io_port.c',
-		'mocks/hal/io_port.c',
-	)
-endif
-
 core_test_lib = static_library(
 	'core_test_lib',
-	base_sources + core_sources + hal_mock_sources,
+	base_sources + core_sources,
 	include_directories: test_inc,
+	dependencies: test_core_mocks_dep,
 	native: true,
 	c_args: test_common_c_args,
 	link_args: test_common_link_args,
@@ -166,7 +146,14 @@ if platform == 'pc_x86_64'
 	)
 endif
 
-test_suites = hosted_test_suites + [
+test_suites = []
+foreach suite : hosted_test_suites
+	test_suites += [suite + {
+		'include_directories': [userspace_hosted_inc] + suite.get('include_directories', []),
+	}]
+endforeach
+
+test_suites += [
 	{
 		'name': 'crash_qr',
 		'sources': files(
@@ -181,9 +168,9 @@ test_suites = hosted_test_suites + [
 		'name': 'crash_record',
 		'sources': files(
 			'crash/record.c',
-			'mocks/base/display.c',
 			'../kernel/src/crash_record.c',
 		) + [kernel_build_config],
+		'dependencies': [test_display_mock_dep],
 		'link_with': base_test_lib,
 		'include_directories': [include_directories('../kernel')],
 		'suites': ['unit', 'kernel'],
@@ -208,8 +195,8 @@ test_suites = hosted_test_suites + [
 		'name': 'base_libc',
 		'sources': files(
 			'base/libc_test.c',
-			'mocks/base/display.c',
 		),
+		'dependencies': [test_display_mock_dep],
 		'link_with': base_test_lib,
 		'link_whole': [base_format_test_lib],
 		'suites': ['unit', 'base'],
@@ -425,7 +412,6 @@ test_suites = hosted_test_suites + [
 	{
 		'name': 'syscall',
 		'sources': files(
-			'mocks/core/syscall_dispatch.c',
 			'address_space/test_support.c',
 			'address_space/mock_paging.c',
 			'syscall/test_support.c',
@@ -449,6 +435,7 @@ test_suites = hosted_test_suites + [
 			'../kernel/src/syscall/system.c',
 			'../kernel/src/capability/signal.c',
 		) + [kernel_build_config],
+		'dependencies': [test_syscall_dispatch_mock_dep],
 		'include_directories': [include_directories('../kernel')],
 		'suites': ['unit', 'kernel'],
 	},
@@ -751,9 +738,9 @@ test_suites = hosted_test_suites + [
 		'sources': files(
 			'acpi_test.c',
 			'heap/test_support.c',
-			'mocks/base/heap_hooks.c',
 			'../firmware/acpi/acpi.c',
 		),
+		'dependencies': [test_heap_hooks_mock_dep],
 		'link_with': base_test_lib,
 		'c_args': ['-DFIRMWARE_INIT_TEST=1'],
 		'suites': ['unit', 'firmware', 'kernel'],
@@ -763,10 +750,10 @@ test_suites = hosted_test_suites + [
 		'sources': files(
 			'dt_test.c',
 			'heap/test_support.c',
-			'mocks/base/heap_hooks.c',
 			'../firmware/dt/device.c',
 			'../firmware/dt/dt.c',
 		),
+		'dependencies': [test_heap_hooks_mock_dep],
 		'link_with': base_test_lib,
 		'c_args': ['-DFIRMWARE_INIT_TEST=1'],
 		'suites': ['unit', 'firmware', 'kernel'],

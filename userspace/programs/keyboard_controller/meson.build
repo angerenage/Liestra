@@ -3,7 +3,7 @@ keyboard_controller_include = include_directories('include')
 keyboard_controller_client = static_library('keyboard_controller_client',
 	sources : files('lib/keyboard.c'),
 	c_args : userspace_c_args,
-	include_directories : [userspace_runtime_inc, keyboard_controller_include],
+	include_directories : [userspace_inc, keyboard_controller_include],
 	pic : false,
 	install : false,
 )

@@ -21,7 +21,7 @@ if get_option('tests')
 	hosted_test_suites += [{
 		'name': 'vfs_identity',
 		'sources': files('test/identity.c', 'src/identity_bind.c'),
-		'include_directories': [include_directories('../../include', 'src')],
+		'include_directories': [include_directories('src')],
 		'dependencies': [identity_manager_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],

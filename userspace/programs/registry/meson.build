@@ -22,16 +22,16 @@ userspace_programs += registry_elf
 if get_option('tests')
 	hosted_test_suites += [{
 		'name': 'registry_context',
-		'sources': files('test/context.c', 'src/context.c', '../context_manager/lib/context_manager.c'),
-		'include_directories': [include_directories('../../include', 'src')],
-		'dependencies': [registry_protocol_dep, context_manager_protocol_dep],
+		'sources': files('test/context.c', 'src/context.c'),
+		'include_directories': [include_directories('src')],
+		'dependencies': [registry_protocol_dep, context_manager_host_client_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
 	},
 	{
 		'name': 'registry_publication',
 		'sources': files('test/publication.c', 'src/registry.c', 'src/shadow.c'),
-		'include_directories': [include_directories('../../include', 'src')],
+		'include_directories': [include_directories('src')],
 		'dependencies': [registry_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
@@ -39,7 +39,7 @@ if get_option('tests')
 	{
 		'name': 'registry_shadow',
 		'sources': files('test/shadow.c', 'src/registry.c', 'src/shadow.c'),
-		'include_directories': [include_directories('../../include', 'src')],
+		'include_directories': [include_directories('src')],
 		'dependencies': [registry_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
@@ -47,7 +47,7 @@ if get_option('tests')
 	{
 		'name': 'registry_factory',
 		'sources': files('test/factory.c', 'src/factory.c'),
-		'include_directories': [include_directories('../../include', 'src')],
+		'include_directories': [include_directories('src')],
 		'dependencies': [registry_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],

@@ -3,7 +3,7 @@ input_manager_include = include_directories('include')
 input_manager_client = static_library('input_manager_client',
 	sources : files('lib/input_manager.c'),
 	c_args : userspace_c_args,
-	include_directories : [userspace_runtime_inc, input_manager_include],
+	include_directories : [userspace_inc, input_manager_include],
 	pic : false,
 	install : false,
 )
