@@ -167,20 +167,30 @@ size_t process_domain_list_children(struct process_domain* domain, bool recursiv
 
 size_t process_domain_list_processes(struct process_domain* domain, bool recursive, size_t offset,
 		struct process_domain_process_info* out, size_t capacity) {
-	struct irq_state state;
-	size_t count = 0u;
-
 	if (domain == NULL || out == NULL || capacity == 0u) return 0u;
-	state = spinlock_lock_irqsave(&domain_lock);
+
+	size_t count = 0u;
+	struct irq_state state = spinlock_lock_irqsave(&domain_lock);
+
 	for (struct process_domain* current = domain; current != NULL && count < capacity;
 			current = recursive ? domain_next_locked(domain, current) : NULL) {
 		for (struct process* process = current->first_process; process != NULL && count < capacity;
 				process = process->domain_next) {
-			if (offset != 0u) offset--;
-			else
-				out[count++] = (struct process_domain_process_info){
-					.pid = process->pid, .trace_id = process->trace_id, .domain_id = current->id
-				};
+			if (offset != 0u) {
+				offset--;
+				continue;
+			}
+
+			struct process_domain_process_info* item = &out[count++];
+			*item = (struct process_domain_process_info){
+				.pid = process->pid, .trace_id = process->trace_id, .domain_id = current->id
+			};
+
+			struct irq_state process_state = spinlock_lock_irqsave(&process->lock);
+			item->state = process->state;
+			item->thread_count = process->thread_count;
+			if (process->name != NULL) strlcpy(item->name, process->name, sizeof(item->name));
+			spinlock_unlock_irqrestore(&process->lock, process_state);
 		}
 	}
 	spinlock_unlock_irqrestore(&domain_lock, state);

@@ -9,6 +9,7 @@
 
 struct context_record;
 struct environment_record;
+struct inspection_record;
 
 /* Catalogue state is serialized by the dispatcher/creation-worker lock. */
 struct context_manager {
@@ -19,6 +20,9 @@ struct context_manager {
 	process_id_t pid;
 	uint64_t next_id;
 	struct environment_record* environments;
+	struct inspection_record* inspections;
+	uint64_t inspection_factory;
+	process_id_t registry_pid;
 	bool advertised;
 };
 

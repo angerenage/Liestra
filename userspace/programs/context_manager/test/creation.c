@@ -1,12 +1,14 @@
 #include <setjmp.h>
 #include <string.h>
 
+#include <protocol/process_inspection.h>
 #include <system/capability.h>
 #include <system/channel.h>
 #include <system/process.h>
 #include <system/process_domain.h>
 #include <system/signal.h>
 #include <system/thread.h>
+#include <runtime/registry_publication.h>
 #include <runtime/registry_shadow.h>
 
 #include <criterion/criterion.h>
@@ -30,12 +32,85 @@ static size_t reply_size;
 static uint64_t unpublished[16];
 static size_t unpublished_count;
 static unsigned child_domain_drops;
+static bool inspection_mode;
+static struct context_info inspection_context;
+static cap_id_t inspection_parent;
+static cap_id_t listed_domain;
+static bool listed_recursive;
 static uint64_t unused_context, unused_environment;
 static union {
 	struct environment_info environment;
 	struct context_info contexts[2];
 	struct context_manager_create_response created;
 } received;
+
+cap_id_t registry_get_capability(void) {
+	return CAP_ID_INVALID;
+}
+
+cap_id_t registry_get_publication_capability(void) {
+	return CAP_ID_INVALID;
+}
+
+syscall_status_t cap_call(cap_id_t cap, const void* req, size_t req_size, void* out, size_t capacity, size_t* size) {
+	if (inspection_mode && cap == 55u && req_size == sizeof(struct context_manager_request_header) &&
+			((const struct context_manager_request_header*)req)->op == CONTEXT_OP_INFO &&
+			capacity >= sizeof(inspection_context)) {
+		*(struct context_info*)out = inspection_context;
+		*size = sizeof(inspection_context);
+		return SYSCALL_STATUS_OK;
+	}
+	(void)cap;
+	(void)req;
+	(void)req_size;
+	(void)out;
+	(void)capacity;
+	(void)size;
+	return SYSCALL_STATUS_UNAVAILABLE;
+}
+
+struct registry_call_result registry_advertise_factory_in_scope(enum registry_scope scope, cap_id_t authority,
+		const struct registry_service_selector* selector, cap_id_t factory, cap_rights_t registry_rights,
+		cap_rights_t client_rights) {
+	(void)scope;
+	(void)authority;
+	(void)selector;
+	(void)factory;
+	(void)registry_rights;
+	(void)client_rights;
+	return (struct registry_call_result){.status = REGISTRY_STATUS_DENIED};
+}
+
+syscall_status_t process_domain_list_children(cap_id_t cap, bool recursive, size_t offset,
+		struct process_domain_info* out, size_t capacity, size_t* returned) {
+	(void)cap;
+	(void)recursive;
+	(void)offset;
+	(void)out;
+	(void)capacity;
+	*returned = 0u;
+	return SYSCALL_STATUS_OK;
+}
+
+syscall_status_t process_domain_acquire_child(
+		cap_id_t cap, process_domain_id_t id, cap_rights_t rights, cap_id_t* out) {
+	(void)cap;
+	(void)id;
+	(void)rights;
+	(void)out;
+	return SYSCALL_STATUS_UNAVAILABLE;
+}
+
+syscall_status_t process_domain_list_processes(cap_id_t cap, bool recursive, size_t offset,
+		struct process_domain_process_info* out, size_t capacity, size_t* returned) {
+	listed_domain = cap;
+	listed_recursive = recursive;
+	(void)offset;
+	(void)out;
+	(void)capacity;
+	*returned = 0u;
+	return SYSCALL_STATUS_OK;
+}
 
 syscall_status_t process_domain_get_info(cap_id_t cap, struct process_domain_info* out) {
 	*out = (struct process_domain_info){
@@ -57,7 +132,7 @@ syscall_status_t cap_publish(channel_id_t endpoint, uint64_t object, process_id_
 	(void)object;
 	(void)target;
 	(void)rights;
-	(void)parent;
+	if (inspection_mode && parent == 55u) inspection_parent = parent;
 	cr_assert_eq(endpoint, ENDPOINT);
 	*out = next_grant++;
 	return SYSCALL_STATUS_OK;
@@ -122,6 +197,13 @@ syscall_status_t cap_unpublish_if_unused(channel_id_t endpoint, uint64_t object)
 
 /* The remaining entry points are not exercised by these dispatcher tests. */
 syscall_status_t cap_delegate(cap_id_t cap, process_id_t target, cap_rights_t rights, cap_id_t* out) {
+	if (inspection_mode) {
+		(void)cap;
+		(void)target;
+		(void)rights;
+		*out = next_grant++;
+		return SYSCALL_STATUS_OK;
+	}
 	(void)cap;
 	(void)target;
 	(void)rights;
@@ -135,6 +217,11 @@ syscall_status_t cap_revoke(cap_id_t cap, cap_rights_t rights) {
 	return SYSCALL_STATUS_FAILED;
 }
 
+syscall_status_t cap_revoke_if_unused(cap_id_t cap) {
+	(void)cap;
+	return SYSCALL_STATUS_UNAVAILABLE;
+}
+
 syscall_status_t process_self_info(struct self_info* out) {
 	(void)out;
 	return SYSCALL_STATUS_FAILED;
@@ -144,7 +231,7 @@ syscall_status_t process_validate_capability(cap_id_t self, cap_id_t cap, cap_ri
 	(void)self;
 	(void)cap;
 	(void)rights;
-	*valid = false;
+	*valid = inspection_mode;
 	return SYSCALL_STATUS_OK;
 }
 
@@ -295,6 +382,82 @@ static context_id_t create_context(struct context_manager* manager, environment_
 static void zero_grants(struct context_manager* manager, uint64_t object) {
 	const struct channel_event event = {.type = CHANNEL_EVENT_CAP_ZERO_GRANTS, .object_id = object};
 	context_manager_handle_event(manager, &event);
+}
+
+Test(context_manager_inspection, scopes_grants_to_authenticated_environment) {
+	struct context_manager manager = {0};
+	cap_id_t manager_cap, host;
+	cr_assert_eq(context_manager_initialize(&manager, ENDPOINT, ROOT_DOMAIN, CALLER, &manager_cap, &host),
+			SYSCALL_STATUS_OK);
+	manager.self = SELF;
+	manager.pid = CALLER;
+	manager.shadow_allocator = ALLOCATOR;
+	environment_id_t env = manager.next_id;
+	create_environment(&manager, manager_cap);
+	context_id_t context = create_context(&manager, env, received.created.capability);
+	manager.inspection_factory = manager.next_id++;
+	manager.registry_pid = 99u;
+	inspection_context = (struct context_info){.id = context, .environment_id = env};
+	inspection_mode = true;
+	inspection_parent = CAP_ID_INVALID;
+	uint64_t object = manager.next_id;
+	const struct registry_factory_acquire_request request = {
+		.op = REGISTRY_FACTORY_OP_ACQUIRE, .context_cap = 55u, .rights = PROCESS_INSPECTION_RIGHTS | CAP_DELEGATE
+	};
+	struct cap_request call = {
+		.caller = 99u,
+		.object_id = manager.inspection_factory,
+		.cap_id = 1u,
+		.rights = CAP_CALL,
+		.request_size = sizeof(request),
+		.response_capacity = sizeof(struct registry_factory_acquire_response)
+	};
+	context_manager_dispatch(&manager, &call, &request);
+	cr_assert_eq(reply_status, SYSCALL_STATUS_OK);
+	cr_assert_eq(inspection_parent, 55u);
+	const struct registry_factory_finish_request finish = {.op = REGISTRY_FACTORY_OP_FINISH, .context_cap = 55u};
+	call.request_size = sizeof(finish);
+	call.response_capacity = 0u;
+	context_manager_dispatch(&manager, &call, &finish);
+	cr_assert_eq(reply_status, SYSCALL_STATUS_OK);
+	struct process_inspection_list_request list = {.op = PROCESS_INSPECTION_OP_LIST, .recursive = 1u, .capacity = 0u};
+	call = (struct cap_request){
+		.caller = CALLER,
+		.object_id = object,
+		.cap_id = 77u,
+		.rights = PROCESS_INSPECTION_RIGHTS,
+		.request_size = sizeof(list)
+	};
+	context_manager_dispatch(&manager, &call, &list);
+	cr_assert_eq(reply_status, SYSCALL_STATUS_OK);
+	cr_assert_eq(listed_domain, CHILD_DOMAIN);
+	cr_assert(listed_recursive);
+	list.environment = CONTEXT_MANAGER_HOST_ENVIRONMENT_ID;
+	context_manager_dispatch(&manager, &call, &list);
+	cr_assert_eq(reply_status, SYSCALL_STATUS_DENIED);
+	list.environment = ENVIRONMENT_ID_INVALID;
+	list.domain = 999u;
+	context_manager_dispatch(&manager, &call, &list);
+	cr_assert_eq(reply_status, SYSCALL_STATUS_DENIED);
+	call.rights = CAP_CALL;
+	context_manager_dispatch(&manager, &call, &list);
+	cr_assert_eq(reply_status, SYSCALL_STATUS_DENIED);
+	call.rights = PROCESS_INSPECTION_RIGHTS;
+	list.domain = PROCESS_DOMAIN_ID_INVALID;
+	list.recursive = 2u;
+	context_manager_dispatch(&manager, &call, &list);
+	cr_assert_eq(reply_status, SYSCALL_STATUS_BAD_ARGUMENT);
+	list.recursive = 0u;
+	list.capacity = CAP_MAX_RESPONSE_SIZE / sizeof(struct process_domain_process_info) + 1u;
+	context_manager_dispatch(&manager, &call, &list);
+	cr_assert_eq(reply_status, SYSCALL_STATUS_BAD_ARGUMENT);
+	unused_context = object;
+	zero_grants(&manager, object);
+	list.capacity = 0u;
+	context_manager_dispatch(&manager, &call, &list);
+	cr_assert_eq(reply_status, SYSCALL_STATUS_UNAVAILABLE);
+	inspection_mode = false;
+	context_manager_destroy(&manager);
 }
 
 Test(context_manager_creation, collects_unused_contexts_and_their_shadows_permanently) {

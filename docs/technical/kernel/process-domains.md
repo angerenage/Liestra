@@ -4,6 +4,8 @@ The kernel provider exposes the hierarchy from [core process domains](../core/ex
 
 The privileged kernel resource directory exposes `KERNEL_RESOURCE_TYPE_PROCESS_DOMAIN`, returning the permanent root domain with `PROCESS_DOMAIN_FULL_RIGHTS`. It is not automatically advertised to ordinary clients. The `self` syscall remains the bootstrap identity query and includes a new owned `domain_cap`, restricted to `CAP_CALL | CAP_EXEC | CAP_DELEGATE`. Every successful query returns fresh grants; callers drop unused handles.
 
+`PROCESS_DOMAIN_OP_LIST_PROCESSES` provides a paginated, read-only view of process IDs, trace IDs, domain IDs, state, thread count and a bounded, NUL-terminated name. It requires `CAP_CALL | CAP_READ` on the selected domain. A recursive request includes descendants, pagination is not a stable snapshot across calls. The domain lock protects membership while each process lock protects its state and thread count. Long names are truncated to `PROCESS_DOMAIN_NAME_MAX` bytes.
+
 `SYSCALL_CREATE_PROCESS` no longer exists. `process_create(domain_cap, name, name_length, &response)` invokes `PROCESS_DOMAIN_OP_CREATE_PROCESS`, with an inline, NUL-terminated name and the original pair of process and address-space grants. The boot-module loader also requires an explicit domain with `CAP_EXEC`; only the initial kernel launch uses the core root directly. Until the Context Manager is introduced, init launches boot modules in the root domain and the userspace ELF loader uses its own domain capability for all programs.
 
 | Operation | Required right (in addition to `CAP_CALL`) |

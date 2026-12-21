@@ -15,6 +15,19 @@ context_manager_dep = declare_dependency(
 	link_with : context_manager_client,
 )
 
+process_inspection_client = static_library('process_inspection_client',
+	sources : files('lib/process_inspection.c'),
+	c_args : userspace_c_args,
+	include_directories : [userspace_inc, context_manager_include],
+	pic : false,
+	install : false,
+)
+
+process_inspection_dep = declare_dependency(
+	include_directories : context_manager_include,
+	link_with : process_inspection_client,
+)
+
 context_manager_elf = executable('context_manager.elf',
 	sources : files('src/main.c', 'src/server.c'),
 	c_args : userspace_c_args,

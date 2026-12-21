@@ -15,6 +15,8 @@
 #define SESSION_DOMAIN_ANCHOR_RIGHTS ((cap_rights_t)(SESSION_DOMAIN_RIGHTS | CAP_REVOKE))
 #define SESSION_ANCHOR_RIGHTS ((cap_rights_t)(SESSION_CLIENT_RIGHTS | CAP_DERIVE | CAP_REVOKE))
 #define SESSION_MEMBERSHIP_PAGE_SIZE 64u
+_Static_assert(SESSION_MEMBERSHIP_PAGE_SIZE <= CAP_MAX_RESPONSE_SIZE / sizeof(struct process_domain_process_info),
+		"session membership page exceeds capability response size");
 #define SESSION_MEMBERSHIP_LIMIT 4096u
 #define SESSION_CLEANUP_RETRY_MS 100u
 

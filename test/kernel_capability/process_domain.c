@@ -120,6 +120,22 @@ Test(kernel_capability_domain, explicit_process_creation_and_termination) {
 	cr_assert_eq(result.status, SYSCALL_STATUS_OK);
 	cr_assert_eq(result.value, sizeof(process_info));
 	cr_assert_eq(process_info.domain_id, info.id);
+	struct process_domain_process_info detail;
+	result = kernel_capability_test_call(read, &list, sizeof(list), &detail, sizeof(detail));
+	cr_assert_eq(result.status, SYSCALL_STATUS_OK);
+	cr_assert_eq(result.value, sizeof(detail));
+	cr_assert_eq(detail.pid, process_info.pid);
+	cr_assert_eq(detail.trace_id, process_info.trace_id);
+	cr_assert_eq(detail.domain_id, info.id);
+	cr_assert_str_eq(detail.name, "worker1");
+	cr_assert_eq(detail.state, PROCESS_STATE_NEW);
+	cr_assert_eq(detail.thread_count, 0u);
+	list.recursive = 2u;
+	cr_assert_eq(kernel_capability_test_call(read, &list, sizeof(list), &detail, sizeof(detail)).status,
+			SYSCALL_STATUS_BAD_ARGUMENT);
+	list.recursive = 0u;
+	list.offset = 1u;
+	cr_assert_eq(kernel_capability_test_call(read, &list, sizeof(list), &detail, sizeof(detail)).value, 0u);
 	struct process* process = process_acquire(process_info.pid);
 	cr_assert_not_null(process);
 	cr_assert_eq(process_get_state(process), PROCESS_STATE_NEW);

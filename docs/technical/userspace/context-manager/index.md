@@ -4,6 +4,8 @@
 
 The registry identity is `system/context-manager@1.0/default`. The server advertises `CONTEXT_MANAGER_CLIENT_RIGHTS` (`CAP_CALL`) through a separate source grant with `CAP_CALL | CAP_DELEGATE`. Init receives the administrative grants at bootstrap.
 
+The manager also advertises `system/process-inspection@1.0/default` through a dynamic Registry factory. The factory uses the Registry's delegated context proof to derive a read-only inspection grant. A Host context may inspect the root domain tree, other contexts are limited to their environment's domain tree. Domain and environment filters cannot widen that scope, and every listing requires `CAP_CALL | CAP_READ`. Pages contain process identity, state, thread count and name, process-to-context associations are not inferred. Pages are not a stable snapshot across concurrent process or domain changes.
+
 ## Bootstrap contract
 
 Init launches the boot module after the registry starts. Its entry point takes init's PID as its single argument. In addition to the runtime registry capability, init supplies three application capabilities in the order defined by `enum context_manager_startup_capability`.

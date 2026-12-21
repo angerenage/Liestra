@@ -15,13 +15,6 @@ struct io_port_state;
 struct process_domain;
 struct uthread;
 
-enum process_state {
-	PROCESS_STATE_NEW = 0,
-	PROCESS_STATE_RUNNING,
-	PROCESS_STATE_EXITING,
-	PROCESS_STATE_ZOMBIE,
-};
-
 enum process_result {
 	PROCESS_OK = 0,
 	PROCESS_INVALID_ARGUMENTS,

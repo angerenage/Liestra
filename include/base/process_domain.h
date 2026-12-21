@@ -26,10 +26,16 @@ struct process_domain_info {
 	size_t live_process_count;
 };
 
+/* A bounded, NUL-terminated display name, long process names are truncated. */
+#define PROCESS_DOMAIN_NAME_MAX 63u
+
 struct process_domain_process_info {
 	process_id_t pid;
 	uint64_t trace_id;
 	process_domain_id_t domain_id;
+	enum process_state state;
+	uint64_t thread_count;
+	char name[PROCESS_DOMAIN_NAME_MAX + 1u];
 };
 
 #define PROCESS_DOMAIN_SELF_RIGHTS ((cap_rights_t)(CAP_CALL | CAP_EXEC | CAP_DELEGATE))

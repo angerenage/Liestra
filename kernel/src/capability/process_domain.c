@@ -119,9 +119,11 @@ static syscall_result_t domain_create_process(const struct cap_request* req, str
 	return reply;
 }
 
-static syscall_result_t domain_list(const struct cap_request* req, struct process_domain* domain, bool children) {
+static syscall_result_t domain_list(
+		const struct cap_request* req, struct process_domain* domain, enum process_domain_op op) {
 	struct process_domain_list_request request;
-	size_t item_size = children ? sizeof(struct process_domain_info) : sizeof(struct process_domain_process_info);
+	size_t item_size = op == PROCESS_DOMAIN_OP_LIST_CHILDREN ? sizeof(struct process_domain_info)
+	                                                         : sizeof(struct process_domain_process_info);
 	size_t count;
 	if (req->request_size != sizeof(request)) return syscall_result_error(SYSCALL_STATUS_BAD_ARGUMENT, 0u);
 	memcpy(&request, req->request, sizeof(request));
@@ -129,7 +131,7 @@ static syscall_result_t domain_list(const struct cap_request* req, struct proces
 			(request.capacity != 0u && !cap_kernel_response_fits(req, request.capacity * item_size)))
 		return syscall_result_error(SYSCALL_STATUS_BAD_ARGUMENT, 0u);
 	if (request.capacity == 0u) return syscall_result_ok(0u);
-	if (children)
+	if (op == PROCESS_DOMAIN_OP_LIST_CHILDREN)
 		count = process_domain_list_children(
 				domain, request.recursive != 0u, request.offset, req->response, request.capacity);
 	else
@@ -210,9 +212,9 @@ static syscall_result_t domain_handler(const struct cap_request* req) {
 		return cap_kernel_write_response(req, &info, sizeof(info));
 	}
 	case PROCESS_DOMAIN_OP_LIST_PROCESSES:
-		return domain_list(req, domain, false);
+		return domain_list(req, domain, header.op);
 	case PROCESS_DOMAIN_OP_LIST_CHILDREN:
-		return domain_list(req, domain, true);
+		return domain_list(req, domain, header.op);
 	case PROCESS_DOMAIN_OP_CREATE_PROCESS:
 		return domain_create_process(req, domain);
 	case PROCESS_DOMAIN_OP_CREATE_CHILD:

@@ -11,6 +11,7 @@ Test(process, domain_hierarchy_and_membership) {
 	struct process_domain_info info;
 	struct process_domain_info domains[4];
 	struct process_domain_process_info processes[4];
+	struct process_domain_process_info details[4];
 	struct process* first = NULL;
 	struct process* second = NULL;
 	struct process* outside = NULL;
@@ -45,6 +46,12 @@ Test(process, domain_hierarchy_and_membership) {
 	cr_assert_eq(processes[1].pid, process_pid(second));
 	cr_assert_eq(process_domain_list_processes(parent, true, 1u, processes, 1u), 1u);
 	cr_assert_eq(processes[0].pid, process_pid(second));
+	cr_assert_eq(process_domain_list_processes(parent, true, 0u, details, 4u), 2u);
+	cr_assert_str_eq(details[0].name, "first");
+	cr_assert_str_eq(details[1].name, "second");
+	cr_assert_eq(details[0].state, PROCESS_STATE_NEW);
+	cr_assert_eq(process_domain_list_processes(parent, true, 1u, details, 1u), 1u);
+	cr_assert_eq(details[0].pid, process_pid(second));
 
 	cr_assert(process_destroy(first));
 	cr_assert(process_destroy(second));

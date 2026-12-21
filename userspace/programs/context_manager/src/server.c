@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <protocol/process_inspection.h>
 #include <system/capability.h>
 #include <system/channel.h>
 #include <system/process.h>
@@ -21,6 +22,22 @@ static const struct registry_service_selector manager_selector = {
 	.major = CONTEXT_MANAGER_PROTOCOL_VERSION_MAJOR,
 	.minor = CONTEXT_MANAGER_PROTOCOL_VERSION_MINOR,
 	.service = CONTEXT_MANAGER_SERVICE_NAME,
+};
+
+static const struct registry_service_selector inspection_selector = {
+	.namespace_path = PROCESS_INSPECTION_NAMESPACE,
+	.protocol = PROCESS_INSPECTION_PROTOCOL_NAME,
+	.major = 1u,
+	.minor = 0u,
+	.service = PROCESS_INSPECTION_SERVICE_NAME,
+};
+
+struct inspection_record {
+	uint64_t object;
+	environment_id_t environment;
+	cap_id_t transaction;
+	cap_id_t source;
+	struct inspection_record* next;
 };
 
 struct context_record {
@@ -98,6 +115,45 @@ static struct context_record** find_context_link(struct environment_record* env,
 	struct context_record** cursor = &env->contexts;
 	while (*cursor != NULL && (*cursor)->info.id != id) cursor = &(*cursor)->next;
 	return cursor;
+}
+
+static syscall_status_t advertise_inspection(struct context_manager* manager) {
+	struct registry_get_info_request request = {.header = {.op = REGISTRY_OP_GET_INFO}};
+	struct registry_get_info_response info = {0};
+	size_t received = 0u;
+	syscall_status_t status =
+			cap_call(registry_get_capability(), &request, sizeof(request), &info, sizeof(info), &received);
+	if (status != SYSCALL_STATUS_OK || received != sizeof(info) || info.status != REGISTRY_STATUS_OK ||
+			info.registry_pid == PROCESS_PID_INVALID)
+		return SYSCALL_STATUS_FAILED;
+
+	manager->registry_pid = info.registry_pid;
+	manager->inspection_factory = allocate_id(manager);
+	if (manager->inspection_factory == 0u) return SYSCALL_STATUS_FAILED;
+
+	cap_id_t factory = CAP_ID_INVALID;
+	status = cap_publish(manager->endpoint,
+			manager->inspection_factory,
+			manager->pid,
+			REGISTRY_FACTORY_RIGHTS,
+			CAP_ID_INVALID,
+			&factory);
+	if (status != SYSCALL_STATUS_OK) return status;
+
+	struct registry_call_result result = registry_advertise_factory_in_scope(REGISTRY_SCOPE_GLOBAL,
+			registry_get_publication_capability(),
+			&inspection_selector,
+			factory,
+			PROCESS_INSPECTION_RIGHTS | CAP_DELEGATE,
+			PROCESS_INSPECTION_RIGHTS);
+	if (result.transport_status != SYSCALL_STATUS_OK || result.status != REGISTRY_STATUS_OK) {
+		(void)cap_revoke(factory, 0u);
+		(void)cap_unpublish(manager->endpoint, manager->inspection_factory);
+		manager->inspection_factory = 0u;
+		return SYSCALL_STATUS_FAILED;
+	}
+
+	return cap_drop(factory);
 }
 
 static void remove_context(
@@ -502,6 +558,251 @@ done:
 	reply(call, status);
 }
 
+struct inspection_job {
+	struct context_manager* manager;
+	struct cap_request call;
+	struct registry_factory_acquire_request request;
+};
+
+static void inspection_acquire_worker(const struct inspection_job* job) {
+	struct context_manager* manager = job->manager;
+	struct context_manager_request_header info_request = {.op = CONTEXT_OP_INFO};
+	struct context_info info = {0};
+	size_t size = 0u;
+	bool valid = false;
+
+	syscall_status_t status = process_validate_delegated_capability(manager->self,
+			job->request.context_cap,
+			REGISTRY_FACTORY_CONTEXT_RIGHTS,
+			job->call.caller,
+			CAP_ID_INVALID,
+			&valid);
+	if (status == SYSCALL_STATUS_OK && valid)
+		status = cap_call(job->request.context_cap, &info_request, sizeof(info_request), &info, sizeof(info), &size);
+	if (status != SYSCALL_STATUS_OK || !valid || size != sizeof(info)) status = SYSCALL_STATUS_DENIED;
+
+	state_lock();
+	struct inspection_record* record = NULL;
+	cap_id_t grant = CAP_ID_INVALID;
+	struct environment_record* env = find_environment(manager, info.environment_id);
+
+	if (status == SYSCALL_STATUS_OK && (env == NULL || *find_context_link(env, info.id) == NULL))
+		status = SYSCALL_STATUS_DENIED;
+
+	if (status == SYSCALL_STATUS_OK) {
+		record = calloc(1u, sizeof(*record));
+		if (record == NULL) status = SYSCALL_STATUS_FAILED;
+	}
+
+	if (status == SYSCALL_STATUS_OK) {
+		record->object = allocate_id(manager);
+		record->environment = info.environment_id;
+		record->transaction = job->request.context_cap;
+		if (record->object == 0u) status = SYSCALL_STATUS_FAILED;
+		else
+			status = cap_publish(manager->endpoint,
+					record->object,
+					manager->pid,
+					PROCESS_INSPECTION_RIGHTS | CAP_DELEGATE,
+					job->request.context_cap,
+					&record->source);
+	}
+
+	if (status == SYSCALL_STATUS_OK)
+		status = cap_delegate(record->source, job->call.caller, job->request.rights, &grant);
+
+	if (status == SYSCALL_STATUS_OK) {
+		record->next = manager->inspections;
+		manager->inspections = record;
+		struct registry_factory_acquire_response response = {.capability = grant};
+		if (channel_reply(job->call.call_id, &response, sizeof(response), SYSCALL_STATUS_OK) == SYSCALL_STATUS_OK) {
+			state_unlock();
+			thread_exit(0u);
+		}
+		manager->inspections = record->next;
+	}
+	else reply(&job->call, status);
+
+	if (grant != CAP_ID_INVALID) (void)cap_revoke(grant, 0u);
+
+	if (record != NULL) {
+		if (record->object != 0u) (void)cap_unpublish(manager->endpoint, record->object);
+		free(record);
+	}
+
+	(void)cap_drop(job->request.context_cap);
+	state_unlock();
+	thread_exit(0u);
+}
+
+static void inspection_factory(struct context_manager* manager, const struct cap_request* call, const void* data) {
+	if (call->caller != manager->registry_pid || (call->rights & CAP_CALL) == 0u) {
+		reply(call, SYSCALL_STATUS_DENIED);
+		return;
+	}
+
+	uint32_t op;
+	memcpy(&op, data, sizeof(op));
+	if (op == REGISTRY_FACTORY_OP_FINISH && call->request_size == sizeof(struct registry_factory_finish_request)) {
+		struct registry_factory_finish_request request;
+		memcpy(&request, data, sizeof(request));
+
+		for (struct inspection_record* record = manager->inspections; record != NULL; record = record->next) {
+			if (record->transaction != request.context_cap) continue;
+			syscall_status_t status = cap_drop(record->source);
+			if (status == SYSCALL_STATUS_OK) {
+				record->source = CAP_ID_INVALID;
+				status = cap_drop(record->transaction);
+				if (status == SYSCALL_STATUS_OK) record->transaction = CAP_ID_INVALID;
+			}
+			if (status != SYSCALL_STATUS_OK) {
+				reply(call, status);
+				return;
+			}
+			break;
+		}
+
+		reply(call, SYSCALL_STATUS_OK);
+		return;
+	}
+	if (op != REGISTRY_FACTORY_OP_ACQUIRE || call->request_size != sizeof(struct registry_factory_acquire_request) ||
+			call->response_capacity < sizeof(struct registry_factory_acquire_response)) {
+		reply(call, SYSCALL_STATUS_BAD_ARGUMENT);
+		return;
+	}
+
+	struct inspection_job job = {.manager = manager, .call = *call};
+	memcpy(&job.request, data, sizeof(job.request));
+	if (job.request.context_cap == CAP_ID_INVALID || job.request.rights != (PROCESS_INSPECTION_RIGHTS | CAP_DELEGATE)) {
+		reply(call, SYSCALL_STATUS_DENIED);
+		return;
+	}
+	/* A Registry that disappears before FINISH can leave a source grant with no
+	 * descendants. Collect those abandoned transactions on the next acquisition. */
+	size_t pending = 0u;
+	struct inspection_record** cursor = &manager->inspections;
+	while (*cursor != NULL) {
+		struct inspection_record* record = *cursor;
+		if (record->source != CAP_ID_INVALID && cap_revoke_if_unused(record->source) == SYSCALL_STATUS_OK) {
+			*cursor = record->next;
+			(void)cap_unpublish(manager->endpoint, record->object);
+			if (record->transaction != CAP_ID_INVALID) (void)cap_drop(record->transaction);
+			free(record);
+			continue;
+		}
+		if (record->source != CAP_ID_INVALID) pending++;
+		cursor = &record->next;
+	}
+	if (pending >= 64u) {
+		(void)cap_drop(job.request.context_cap);
+		reply(call, SYSCALL_STATUS_UNAVAILABLE);
+		return;
+	}
+
+	syscall_status_t status = process_spawn_detached_thread(
+			manager->self, (uintptr_t)inspection_acquire_worker, &job, sizeof(job), NULL, 0u);
+	if (status != SYSCALL_STATUS_OK) {
+		(void)cap_drop(job.request.context_cap);
+		reply(call, status);
+	}
+}
+
+/* Resolve a descendant by walking parent IDs within the authorized subtree,
+ * then acquire only direct children. The fixed bound fails closed for unusually
+ * deep trees and prevents unbounded allocation from an untrusted filter. */
+static syscall_status_t inspection_domain(cap_id_t root, process_domain_id_t target, cap_id_t* out) {
+	struct process_domain_info root_info;
+	syscall_status_t status = process_domain_get_info(root, &root_info);
+	if (status != SYSCALL_STATUS_OK) return status;
+	*out = CAP_ID_INVALID;
+	if (target == PROCESS_DOMAIN_ID_INVALID || target == root_info.id) return SYSCALL_STATUS_OK;
+	process_domain_id_t path[128];
+	size_t depth = 0u;
+	process_domain_id_t current = target;
+	while (current != root_info.id) {
+		if (depth == sizeof(path) / sizeof(path[0])) return SYSCALL_STATUS_UNAVAILABLE;
+		path[depth++] = current;
+		bool found = false;
+		for (size_t offset = 0u;; offset += 32u) {
+			struct process_domain_info page[32];
+			size_t count = 0u;
+			status = process_domain_list_children(root, true, offset, page, 32u, &count);
+			if (status != SYSCALL_STATUS_OK) return status;
+			for (size_t i = 0u; i < count; i++) {
+				if (page[i].id == current) {
+					current = page[i].parent_id;
+					found = true;
+					break;
+				}
+			}
+			if (found || count < 32u) break;
+			if (offset > SIZE_MAX - 32u) return SYSCALL_STATUS_FAILED;
+		}
+		if (!found || current == PROCESS_DOMAIN_ID_INVALID) return SYSCALL_STATUS_DENIED;
+	}
+	cap_id_t parent = root;
+	while (depth != 0u) {
+		cap_id_t child = CAP_ID_INVALID;
+		status = process_domain_acquire_child(parent, path[--depth], CAP_CALL | CAP_READ | CAP_MANAGE, &child);
+		if (parent != root) (void)cap_drop(parent);
+		if (status != SYSCALL_STATUS_OK) return status;
+		parent = child;
+	}
+	*out = parent;
+	return SYSCALL_STATUS_OK;
+}
+
+static void inspection_list(struct context_manager* manager, struct inspection_record* record,
+		const struct cap_request* call, const void* data) {
+	struct process_inspection_list_request request;
+	if (!require(call, CAP_READ, sizeof(request), 0u)) return;
+	memcpy(&request, data, sizeof(request));
+	if (request.op != PROCESS_INSPECTION_OP_LIST || request.recursive > 1u || request.offset > SIZE_MAX ||
+			request.capacity > CAP_MAX_RESPONSE_SIZE / sizeof(struct process_domain_process_info) ||
+			request.capacity > call->response_capacity / sizeof(struct process_domain_process_info)) {
+		reply(call, SYSCALL_STATUS_BAD_ARGUMENT);
+		return;
+	}
+	struct environment_record* scope = find_environment(manager, record->environment);
+	if (scope == NULL) {
+		reply(call, SYSCALL_STATUS_UNAVAILABLE);
+		return;
+	}
+	if (request.environment != ENVIRONMENT_ID_INVALID) {
+		if (scope->info.id != CONTEXT_MANAGER_HOST_ENVIRONMENT_ID && request.environment != scope->info.id) {
+			reply(call, SYSCALL_STATUS_DENIED);
+			return;
+		}
+		scope = find_environment(manager, request.environment);
+		if (scope == NULL) {
+			reply(call, SYSCALL_STATUS_UNAVAILABLE);
+			return;
+		}
+	}
+	cap_id_t domain = CAP_ID_INVALID;
+	syscall_status_t status = inspection_domain(scope->domain, request.domain, &domain);
+	if (status != SYSCALL_STATUS_OK) {
+		reply(call, status);
+		return;
+	}
+	struct process_domain_process_info* entries = NULL;
+	if (request.capacity != 0u) entries = calloc((size_t)request.capacity, sizeof(*entries));
+	if (request.capacity != 0u && entries == NULL) status = SYSCALL_STATUS_FAILED;
+	size_t count = 0u;
+	if (status == SYSCALL_STATUS_OK)
+		status = process_domain_list_processes(domain == CAP_ID_INVALID ? scope->domain : domain,
+				request.recursive != 0u,
+				(size_t)request.offset,
+				entries,
+				(size_t)request.capacity,
+				&count);
+	if (domain != CAP_ID_INVALID) (void)cap_drop(domain);
+	if (status == SYSCALL_STATUS_OK)
+		(void)channel_reply(call->call_id, entries, count * sizeof(*entries), SYSCALL_STATUS_OK);
+	else reply(call, status);
+	free(entries);
+}
+
 void context_manager_dispatch(struct context_manager* manager, const struct cap_request* call, const void* data) {
 	struct context_manager_request_header header;
 	if (manager == NULL || call == NULL) return;
@@ -511,6 +812,15 @@ void context_manager_dispatch(struct context_manager* manager, const struct cap_
 		return;
 	}
 	memcpy(&header, data, sizeof(header));
+	if (manager->inspection_factory != 0u && call->object_id == manager->inspection_factory) {
+		inspection_factory(manager, call, data);
+		return;
+	}
+	for (struct inspection_record* record = manager->inspections; record != NULL; record = record->next) {
+		if (record->object != call->object_id) continue;
+		inspection_list(manager, record, call, data);
+		return;
+	}
 	if (call->object_id == CONTEXT_MANAGER_OBJECT_ID) {
 		if (header.op == CONTEXT_MANAGER_OP_CREATE_ENVIRONMENT) create_environment(manager, call, data);
 		else reply(call, SYSCALL_STATUS_BAD_ARGUMENT);
@@ -556,6 +866,22 @@ void context_manager_dispatch(struct context_manager* manager, const struct cap_
 void context_manager_handle_event(struct context_manager* manager, const struct channel_event* event) {
 	if (manager == NULL || event == NULL || event->type != CHANNEL_EVENT_CAP_ZERO_GRANTS) return;
 
+	struct inspection_record** inspection = &manager->inspections;
+	while (*inspection != NULL) {
+		struct inspection_record* record = *inspection;
+		if (record->object == event->object_id &&
+				cap_unpublish_if_unused(manager->endpoint, record->object) == SYSCALL_STATUS_OK) {
+			*inspection = record->next;
+
+			if (record->source != CAP_ID_INVALID) (void)cap_drop(record->source);
+			if (record->transaction != CAP_ID_INVALID) (void)cap_drop(record->transaction);
+
+			free(record);
+			return;
+		}
+		inspection = &record->next;
+	}
+
 	struct environment_record* env = find_environment(manager, event->object_id);
 	if (env != NULL) {
 		try_collect_environment(manager, env);
@@ -565,6 +891,7 @@ void context_manager_handle_event(struct context_manager* manager, const struct 
 	for (env = manager->environments; env != NULL; env = env->next) {
 		struct context_record** cursor = find_context_link(env, event->object_id);
 		if (*cursor == NULL) continue;
+
 		if (cap_unpublish_if_unused(manager->endpoint, event->object_id) == SYSCALL_STATUS_OK) {
 			remove_context(manager, env, cursor);
 			try_collect_environment(manager, env);
@@ -575,9 +902,22 @@ void context_manager_handle_event(struct context_manager* manager, const struct 
 
 void context_manager_destroy(struct context_manager* manager) {
 	if (manager == NULL) return;
+
 	/* The registry can be waiting for a context info call. Do not call
 	 * back into it here, unpublication and endpoint teardown invalidate the
 	 * service grant and the registry retires the advertisement. */
+	while (manager->inspections != NULL) {
+		struct inspection_record* record = manager->inspections;
+		manager->inspections = record->next;
+
+		(void)cap_unpublish(manager->endpoint, record->object);
+		if (record->source != CAP_ID_INVALID) (void)cap_drop(record->source);
+		if (record->transaction != CAP_ID_INVALID) (void)cap_drop(record->transaction);
+		free(record);
+	}
+
+	if (manager->inspection_factory != 0u) (void)cap_unpublish(manager->endpoint, manager->inspection_factory);
+
 	while (manager->environments != NULL) {
 		struct environment_record* env = manager->environments;
 		for (struct context_record* ctx = env->contexts; ctx != NULL; ctx = ctx->next)
@@ -585,6 +925,7 @@ void context_manager_destroy(struct context_manager* manager) {
 		(void)cap_unpublish(manager->endpoint, env->info.id);
 		free_environment(manager, env);
 	}
+
 	(void)cap_unpublish(manager->endpoint, CONTEXT_MANAGER_OBJECT_ID);
 	if (manager->root_domain != CAP_ID_INVALID) (void)cap_drop(manager->root_domain);
 	if (manager->shadow_allocator != CAP_ID_INVALID) (void)cap_drop(manager->shadow_allocator);
@@ -631,7 +972,9 @@ int context_manager_server_run(process_id_t init_pid, cap_id_t root_domain, cap_
 			host_anchor,
 			&host_shadow);
 	(void)cap_drop(host_anchor);
-	if (shadow.status != REGISTRY_STATUS_OK || context_manager_advertise(&manager) != SYSCALL_STATUS_OK) goto failed;
+	if (shadow.status != REGISTRY_STATUS_OK || context_manager_advertise(&manager) != SYSCALL_STATUS_OK ||
+			advertise_inspection(&manager) != SYSCALL_STATUS_OK)
+		goto failed;
 	if (signal_send(ready, manager_cap, host_cap, host_shadow, 0u, SIGNAL_SEND_FLAG_NONE, &response) !=
 			SYSCALL_STATUS_OK)
 		goto failed;

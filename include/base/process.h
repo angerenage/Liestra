@@ -13,6 +13,13 @@ typedef uint64_t process_id_t;
 /* Machine-word-sized exit code published by a process at termination. */
 typedef uintptr_t process_exit_code_t;
 
+enum process_state {
+	PROCESS_STATE_NEW = 0,
+	PROCESS_STATE_RUNNING,
+	PROCESS_STATE_EXITING,
+	PROCESS_STATE_ZOMBIE,
+};
+
 /* Process exit codes grouped by family: each nibble reserves a class of faults/errors. */
 enum process_exit_code {
 	PROCESS_EXIT_SUCCESS = 0u,
