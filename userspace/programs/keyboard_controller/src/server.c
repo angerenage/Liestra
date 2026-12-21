@@ -171,6 +171,42 @@ static bool dispatch_acquire_signal(struct keyboard_controller* controller, cons
 	return false;
 }
 
+struct checkpoint_argument {
+	struct keyboard_controller* controller;
+	cap_call_id_t call_id;
+};
+
+static void checkpoint_thread(void* opaque) {
+	const struct checkpoint_argument* argument = opaque;
+	struct keyboard_checkpoint_response response;
+	syscall_status_t status = keyboard_controller_checkpoint(argument->controller, &response.sequence);
+	__atomic_clear(&argument->controller->checkpoint_busy, __ATOMIC_RELEASE);
+	(void)channel_reply(argument->call_id,
+			status == SYSCALL_STATUS_OK ? &response : NULL,
+			status == SYSCALL_STATUS_OK ? sizeof(response) : 0u,
+			status);
+	thread_exit(0u);
+}
+
+static bool dispatch_checkpoint(struct keyboard_controller* controller, const struct cap_request* call) {
+	if (call->request_size != sizeof(struct keyboard_checkpoint_request) ||
+			call->response_capacity < sizeof(struct keyboard_checkpoint_response))
+		return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
+	if (__atomic_load_n(&controller->manager_locked, __ATOMIC_ACQUIRE) ||
+			__atomic_test_and_set(&controller->checkpoint_busy, __ATOMIC_ACQUIRE))
+		return reply(call, NULL, 0u, SYSCALL_STATUS_UNAVAILABLE);
+	const struct checkpoint_argument argument = {.controller = controller, .call_id = call->call_id};
+	syscall_status_t status = process_spawn_detached_thread(controller->self_cap,
+			(uintptr_t)checkpoint_thread,
+			&argument,
+			sizeof(argument),
+			"keyboard checkpoint",
+			sizeof("keyboard checkpoint"));
+	if (status == SYSCALL_STATUS_OK) return true;
+	__atomic_clear(&controller->checkpoint_busy, __ATOMIC_RELEASE);
+	return reply(call, NULL, 0u, status);
+}
+
 static bool dispatch(struct keyboard_controller* controller, const struct cap_request* call, const void* request_data,
 		void* response_buffer) {
 	struct keyboard_request_header header;
@@ -191,6 +227,8 @@ static bool dispatch(struct keyboard_controller* controller, const struct cap_re
 		return dispatch_read_events(controller, call, request_data, response_buffer);
 	case KEYBOARD_OP_ACQUIRE_EVENT_SIGNAL:
 		return dispatch_acquire_signal(controller, call);
+	case KEYBOARD_OP_CHECKPOINT:
+		return dispatch_checkpoint(controller, call);
 	default:
 		return reply(call, NULL, 0u, SYSCALL_STATUS_BAD_ARGUMENT);
 	}

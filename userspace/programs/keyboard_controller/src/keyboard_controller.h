@@ -6,6 +6,7 @@
 
 #include <base/channel.h>
 #include <base/process.h>
+#include <base/syscall.h>
 
 #include <protocol/input_manager.h>
 #include <protocol/keyboard.h>
@@ -68,6 +69,8 @@ struct keyboard_controller {
 	bool manager_stopping;
 	bool failed;
 	bool locked;
+	bool manager_locked;
+	bool checkpoint_busy;
 	uint32_t retry_requests;
 	cap_id_t manager_cap;
 	cap_id_t manager_signal_cap;
@@ -103,6 +106,9 @@ void keyboard_controller_lock(struct keyboard_controller* controller);
 
 /* Release serialized controller access. */
 void keyboard_controller_unlock(struct keyboard_controller* controller);
+
+/* Synchronize the controller with the retained manager stream and return its cutoff. */
+syscall_status_t keyboard_controller_checkpoint(struct keyboard_controller* controller, uint64_t* out_sequence);
 
 /* Start the keyboard capability server on a detached thread. */
 bool keyboard_controller_server_start(struct keyboard_controller* controller);

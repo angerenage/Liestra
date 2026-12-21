@@ -97,11 +97,21 @@ enum keyboard_op {
 	KEYBOARD_OP_READ_STATE,
 	KEYBOARD_OP_READ_EVENTS,
 	KEYBOARD_OP_ACQUIRE_EVENT_SIGNAL,
+	KEYBOARD_OP_CHECKPOINT,
 };
 
 /* Common operation header for keyboard requests. */
 struct keyboard_request_header {
 	enum keyboard_op op;
+};
+
+/* Snapshot the keyboard stream after processing the retained input-manager prefix. */
+struct keyboard_checkpoint_request {
+	struct keyboard_request_header header;
+};
+
+struct keyboard_checkpoint_response {
+	uint64_t sequence;
 };
 
 /* Request controller metadata and a coherent topology cursor. */

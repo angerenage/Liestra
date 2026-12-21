@@ -1,4 +1,5 @@
 keyboard_controller_include = include_directories('include')
+keyboard_controller_protocol_dep = declare_dependency(include_directories : keyboard_controller_include)
 
 keyboard_controller_client = static_library('keyboard_controller_client',
 	sources : files('lib/keyboard.c'),
@@ -30,3 +31,16 @@ keyboard_controller_elf = executable('keyboard_controller.elf',
 )
 
 userspace_programs += keyboard_controller_elf
+
+if get_option('tests')
+	hosted_test_suites += [{
+		'name': 'keyboard_checkpoint',
+		'sources': files('test/checkpoint.c'),
+		'include_directories': [include_directories('src'), keyboard_controller_include],
+		'dependencies': [input_manager_protocol_dep, registry_protocol_dep, test_display_mock_dep],
+		'c_args': ['-ffunction-sections', '-fdata-sections'],
+		'link_args': ['-Wl,--gc-sections'],
+		'link_target': 'base',
+		'suites': ['unit', 'userspace'],
+	}]
+endif

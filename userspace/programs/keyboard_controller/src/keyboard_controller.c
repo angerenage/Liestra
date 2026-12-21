@@ -60,6 +60,14 @@ void keyboard_controller_unlock(struct keyboard_controller* controller) {
 	__atomic_clear(&controller->locked, __ATOMIC_RELEASE);
 }
 
+static void manager_lock(struct keyboard_controller* controller) {
+	while (__atomic_test_and_set(&controller->manager_locked, __ATOMIC_ACQUIRE)) __asm__ volatile("" ::: "memory");
+}
+
+static void manager_unlock(struct keyboard_controller* controller) {
+	__atomic_clear(&controller->manager_locked, __ATOMIC_RELEASE);
+}
+
 static bool wake_controller(struct keyboard_controller* controller) {
 	struct signal_send_response response;
 	return signal_send(controller->activity_cap, 1u, 0u, 0u, 0u, SIGNAL_SEND_FLAG_COALESCE, &response) ==
@@ -81,13 +89,11 @@ static bool schedule_retry(struct keyboard_controller* controller, uint32_t requ
 
 static bool notify_consumers(struct keyboard_controller* controller) {
 	struct signal_send_response response;
-	return signal_send(controller->event_signal_cap,
-				   controller->next_sequence - 1u,
-				   0u,
-				   0u,
-				   0u,
-				   SIGNAL_SEND_FLAG_COALESCE,
-				   &response) == SYSCALL_STATUS_OK;
+	keyboard_controller_lock(controller);
+	uint64_t newest = controller->next_sequence - 1u;
+	keyboard_controller_unlock(controller);
+	return signal_send(controller->event_signal_cap, newest, 0u, 0u, 0u, SIGNAL_SEND_FLAG_COALESCE, &response) ==
+	       SYSCALL_STATUS_OK;
 }
 
 static size_t event_index(const struct keyboard_controller* controller, size_t offset) {
@@ -728,33 +734,69 @@ static bool handle_manager_event(struct keyboard_controller* controller, const s
 	}
 }
 
-static bool drain_manager(struct keyboard_controller* controller) {
+/* manager_lock protects the upstream connection, cursor, and partial frame. */
+static bool drain_manager(struct keyboard_controller* controller, bool bounded, uint64_t through) {
 	struct input_manager_event events[KEYBOARD_CONTROLLER_EVENT_PAGE_SIZE];
 	for (;;) {
+		if (bounded && controller->manager_cursor >= through) return controller->pending_count == 0u;
 		struct input_manager_event_page page;
 		syscall_status_t status = input_manager_read_events(controller->manager_cap,
 				controller->manager_cursor,
 				events,
 				KEYBOARD_CONTROLLER_EVENT_PAGE_SIZE,
 				&page);
-		if (status == SYSCALL_STATUS_UNAVAILABLE) return controller->pending_count == 0u;
+		if (status == SYSCALL_STATUS_UNAVAILABLE)
+			return controller->pending_count == 0u && (!bounded || controller->manager_cursor >= through);
 		if (status != SYSCALL_STATUS_OK) {
 			printf("keyboard controller: input-manager event read failed: %u\n", (unsigned)status);
 			__atomic_store_n(&controller->manager_dead, true, __ATOMIC_RELEASE);
-			return true;
+			return !bounded;
 		}
 		if ((page.flags & INPUT_MANAGER_READ_EVENT_FLAG_GAP) != 0u) {
 			controller->pending_count = 0u;
 			controller->pending_frame = 0u;
 			controller->pending_source = 0u;
 			if (!reset_all_keyboards(controller, true, timestamp_now())) return false;
+			if (bounded && page.oldest_sequence > through) {
+				controller->manager_cursor = page.oldest_sequence - 1u;
+				__atomic_store_n(&controller->manager_dirty, true, __ATOMIC_RELEASE);
+				return wake_controller(controller);
+			}
 		}
 		for (size_t i = 0u; i < page.returned; i++) {
+			if (bounded && events[i].sequence > through) {
+				__atomic_store_n(&controller->manager_dirty, true, __ATOMIC_RELEASE);
+				return controller->pending_count == 0u && wake_controller(controller);
+			}
 			if (!handle_manager_event(controller, &events[i])) return false;
 			controller->manager_cursor = events[i].sequence;
 		}
+		if (bounded && controller->manager_cursor >= through) {
+			if (controller->manager_cursor < page.newest_sequence) {
+				__atomic_store_n(&controller->manager_dirty, true, __ATOMIC_RELEASE);
+				if (!wake_controller(controller)) return false;
+			}
+			return controller->pending_count == 0u;
+		}
 		if (controller->manager_cursor == page.newest_sequence) return controller->pending_count == 0u;
 	}
+}
+
+syscall_status_t keyboard_controller_checkpoint(struct keyboard_controller* controller, uint64_t* out_sequence) {
+	if (controller == NULL || out_sequence == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
+	manager_lock(controller);
+	uint64_t sequence;
+	if (controller->manager_cap == CAP_ID_INVALID || __atomic_load_n(&controller->manager_dead, __ATOMIC_ACQUIRE) ||
+			input_manager_checkpoint(controller->manager_cap, &sequence) != SYSCALL_STATUS_OK ||
+			sequence < controller->manager_cursor || !drain_manager(controller, true, sequence)) {
+		manager_unlock(controller);
+		return SYSCALL_STATUS_UNAVAILABLE;
+	}
+	keyboard_controller_lock(controller);
+	*out_sequence = controller->next_sequence - 1u;
+	keyboard_controller_unlock(controller);
+	manager_unlock(controller);
+	return SYSCALL_STATUS_OK;
 }
 
 static bool process_led_outputs(struct keyboard_controller* controller) {
@@ -999,23 +1041,29 @@ int keyboard_controller_run(struct keyboard_controller* controller) {
 		if (__atomic_load_n(&controller->registry_failed, __ATOMIC_ACQUIRE) ||
 				__atomic_load_n(&controller->failed, __ATOMIC_ACQUIRE))
 			return 1;
+		manager_lock(controller);
+		bool success = true;
 		if (__atomic_exchange_n(&controller->manager_dead, false, __ATOMIC_ACQ_REL)) {
-			if (!stop_manager(controller) || !remove_all_keyboards(controller)) return 1;
-			RUNTIME_DEBUG_LOG("keyboard controller: lost input manager\n");
+			success = stop_manager(controller) && remove_all_keyboards(controller);
+			if (success) RUNTIME_DEBUG_LOG("keyboard controller: lost input manager\n");
 		}
-		if (__atomic_exchange_n(&controller->registry_dirty, false, __ATOMIC_ACQ_REL) && !connect_manager(controller))
-			return 1;
-		if (controller->manager_cap != CAP_ID_INVALID &&
+		if (success && __atomic_exchange_n(&controller->registry_dirty, false, __ATOMIC_ACQ_REL))
+			success = connect_manager(controller);
+		if (success && controller->manager_cap != CAP_ID_INVALID &&
 				__atomic_exchange_n(&controller->manager_dirty, false, __ATOMIC_ACQ_REL)) {
-			if (!reconcile_keyboards(controller)) return 1;
-			if (__atomic_load_n(&controller->manager_dead, __ATOMIC_ACQUIRE)) continue;
-			if (!drain_manager(controller)) return 1;
+			success = reconcile_keyboards(controller);
+			if (success && !__atomic_load_n(&controller->manager_dead, __ATOMIC_ACQUIRE))
+				success = drain_manager(controller, false, 0u);
 		}
-		if (controller->manager_cap != CAP_ID_INVALID && !process_led_outputs(controller)) return 1;
-		if (__atomic_load_n(&controller->registry_dirty, __ATOMIC_ACQUIRE) ||
-				__atomic_load_n(&controller->manager_dirty, __ATOMIC_ACQUIRE) ||
-				__atomic_load_n(&controller->manager_dead, __ATOMIC_ACQUIRE))
-			continue;
+		if (success && controller->manager_cap != CAP_ID_INVALID &&
+				!__atomic_load_n(&controller->manager_dead, __ATOMIC_ACQUIRE))
+			success = process_led_outputs(controller);
+		bool again = __atomic_load_n(&controller->registry_dirty, __ATOMIC_ACQUIRE) ||
+		             __atomic_load_n(&controller->manager_dirty, __ATOMIC_ACQUIRE) ||
+		             __atomic_load_n(&controller->manager_dead, __ATOMIC_ACQUIRE);
+		manager_unlock(controller);
+		if (!success) return 1;
+		if (again) continue;
 		struct signal_message activity;
 		syscall_status_t status = signal_wait(controller->activity_cap, &activity);
 		if (status != SYSCALL_STATUS_OK && status != SYSCALL_STATUS_INTERRUPTED) return 1;

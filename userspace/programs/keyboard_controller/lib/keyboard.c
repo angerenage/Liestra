@@ -29,6 +29,19 @@ struct registry_call_result keyboard_acquire(struct registry_service_handle* out
 	return registry_acquire(&query, KEYBOARD_SERVICE_NAME, out_handle);
 }
 
+syscall_status_t keyboard_checkpoint(cap_id_t keyboard_cap, uint64_t* out_sequence) {
+	const struct keyboard_checkpoint_request request = {.header = {.op = KEYBOARD_OP_CHECKPOINT}};
+	struct keyboard_checkpoint_response response;
+	size_t response_size = 0u;
+	if (keyboard_cap == CAP_ID_INVALID || out_sequence == NULL) return SYSCALL_STATUS_BAD_ARGUMENT;
+	syscall_status_t status =
+			cap_call(keyboard_cap, &request, sizeof(request), &response, sizeof(response), &response_size);
+	if (status != SYSCALL_STATUS_OK) return status;
+	if (response_size != sizeof(response)) return SYSCALL_STATUS_FAILED;
+	*out_sequence = response.sequence;
+	return SYSCALL_STATUS_OK;
+}
+
 syscall_status_t keyboard_get_info(cap_id_t keyboard_cap, struct keyboard_get_info_response* out_info) {
 	const struct keyboard_get_info_request request = {.header = {.op = KEYBOARD_OP_GET_INFO}};
 	struct keyboard_get_info_response response;

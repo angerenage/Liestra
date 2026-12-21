@@ -32,6 +32,9 @@ struct registry_call_result keyboard_acquire(struct registry_service_handle* out
 /* Read controller metadata and the current coherent topology cursor. */
 syscall_status_t keyboard_get_info(cap_id_t keyboard_cap, struct keyboard_get_info_response* out_info);
 
+/* Obtain a non-consuming cutoff including the retained input-manager prefix. */
+syscall_status_t keyboard_checkpoint(cap_id_t keyboard_cap, uint64_t* out_sequence);
+
 /* Enumerate one page of keyboards from an exact topology generation. */
 syscall_status_t keyboard_enumerate(cap_id_t keyboard_cap, uint64_t topology_generation, uint64_t offset,
 		struct keyboard_info* keyboards, size_t capacity, size_t* out_returned, uint64_t* out_total);
