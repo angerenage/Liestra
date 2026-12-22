@@ -42,3 +42,16 @@ Enumeration is not a snapshot. An advertisement can change between page calls. `
 `browse_add()` deduplicates exact entries and sorts namespaces before protocols, then by name, major, and minor. The implementation builds the complete unique result vector with geometric `realloc()` growth before applying offset and size. Different advertised minor versions therefore remain separate protocol entries.
 
 Runtime enumeration and browsing cap a response at `CAP_MAX_RESPONSE_SIZE`. Their zero-size form obtains only the total. The registry has no stable cursor or generation tied to a page sequence.
+
+## Manual inspection
+
+The `regquery` command inspects the registry visible in its current context:
+
+```sh
+regquery browse                   # immediate root namespaces
+regquery browse devices           # children and protocols under devices
+regquery list devices/input@1.0    # compatible input 1.0 services
+regquery list devices/input@1.2    # compatible input 1.2 services
+```
+
+Browse prints full namespace paths with a trailing slash and protocols as `namespace/protocol@major.minor`. Listing prints full `namespace/protocol@major.minor/service` selectors and comma-separated client-rights names. Unknown rights bits are shown as a hexadecimal mask. Empty results produce no output. Both commands page through results, if the reported total changes between pages, they report an error and should be retried. A constant total does not guarantee a consistent snapshot if entries change during the query.
