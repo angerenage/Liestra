@@ -5,6 +5,7 @@
 
 #include <protocol/device_manager.h>
 #include <system/capability.h>
+#include <runtime/context_manager.h>
 
 #include "bootstrap.h"
 #include "server.h"
@@ -75,6 +76,24 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 		(void)release_source(dma_cap, "DMA");
 		(void)release_source(interrupts_cap, "interrupts");
 		(void)release_source(io_ports_cap, "I/O ports");
+		return 1;
+	}
+	cap_id_t context_shadow = CAP_ID_INVALID;
+	syscall_status_t context_status = environment_create_context(capv[DEVICE_MANAGER_CAPABILITY_ENVIRONMENT],
+			"drivers",
+			CONTEXT_DEFAULT_RIGHTS,
+			&server.driver_context_cap,
+			&context_shadow);
+	if (context_shadow != CAP_ID_INVALID) (void)cap_drop(context_shadow);
+	(void)cap_drop(capv[DEVICE_MANAGER_CAPABILITY_ENVIRONMENT]);
+	if (context_status != SYSCALL_STATUS_OK || server.driver_context_cap == CAP_ID_INVALID) {
+		printf("device-manager: driver context creation failed: %u\n", (unsigned)context_status);
+		(void)release_source(selection.capability, "selected firmware");
+		(void)release_source(memory_allocator_cap, "memory allocator");
+		(void)release_source(dma_cap, "DMA");
+		(void)release_source(interrupts_cap, "interrupts");
+		(void)release_source(io_ports_cap, "I/O ports");
+		device_server_deinit(&server);
 		return 1;
 	}
 	catalog_status = dm_driver_catalog_load(&server.drivers, DM_DRIVER_CATALOG_PATH);

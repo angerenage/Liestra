@@ -320,7 +320,8 @@ static void binding_launch(struct device_server* server, struct dm_driver_bindin
 		goto failed;
 	}
 	dm_acquire_group_contexts(binding->driver, group_caps);
-	status = program_load(DM_DRIVER_LOADER_SERVICE,
+	status = program_load_with_context(DM_DRIVER_LOADER_SERVICE,
+			server->driver_context_cap,
 			binding->driver->executable_cap,
 			binding->driver->name.data,
 			binding->driver->name.size,

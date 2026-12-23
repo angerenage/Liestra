@@ -21,7 +21,7 @@ The startup capability vector contains the device grant, private captured stdout
 
 The application's `capv` starts with the five fixed `DEVICE_DRIVER_CAPABILITY_*` slots: device, memory allocator, DMA, interrupts, and I/O ports. Group `i` in the catalog is `capv[DEVICE_DRIVER_CAPABILITY_COUNT + i]`; `capc` is the fixed count plus the number of requested groups. Missing or unavailable groups have `CAP_ID_INVALID` in their slots. For example, `context_groups: [mount, hardware]` puts `mount` at index 5 and `hardware` at index 6, even if either is unavailable. The driver decides whether to continue without a grant.
 
-The driver's default context remains the manager's inherited context. A group grant is derived from the policy-authorized source context, so revoking that authorization also revokes the grant. Drivers are not automatically restarted when such a grant is revoked.
+The manager creates a dedicated `drivers` context in the host environment at startup and uses it as the default context for its drivers. The manager keeps its own inherited context for identity-policy checks. A group grant is derived from the policy-authorized source context, so revoking that authorization also revokes the grant. Drivers are not automatically restarted when such a grant is revoked.
 
 The device grant has call, read, and manage rights. Root grants use the masks in `userspace/programs/device_manager/include/protocol/device.h`. The loader also gives every process the common registry grant and heap allocator through `struct process_startup_info`. A catalog request for `memory_allocator` is separate. It adds the physical-memory claim and derivation authority used by hardware drivers.
 

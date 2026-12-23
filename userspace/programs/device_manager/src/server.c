@@ -614,6 +614,7 @@ bool device_server_init(struct device_server* server) {
 		.dma_cap = CAP_ID_INVALID,
 		.interrupts_cap = CAP_ID_INVALID,
 		.io_ports_cap = CAP_ID_INVALID,
+		.driver_context_cap = CAP_ID_INVALID,
 		.pid = PROCESS_PID_INVALID,
 		.catalog_generation = 1u,
 		.supervisor = {
@@ -705,6 +706,7 @@ void device_server_deinit(struct device_server* server) {
 	if (server->dma_cap != CAP_ID_INVALID) (void)cap_drop(server->dma_cap);
 	if (server->interrupts_cap != CAP_ID_INVALID) (void)cap_drop(server->interrupts_cap);
 	if (server->io_ports_cap != CAP_ID_INVALID) (void)cap_drop(server->io_ports_cap);
+	if (server->driver_context_cap != CAP_ID_INVALID) (void)cap_drop(server->driver_context_cap);
 	if (server->activity != CAP_ID_INVALID) (void)cap_drop(server->activity);
 	if (server->endpoint != CHANNEL_ID_INVALID) (void)channel_destroy(server->endpoint);
 	*server = (struct device_server){
@@ -716,6 +718,7 @@ void device_server_deinit(struct device_server* server) {
 		.dma_cap = CAP_ID_INVALID,
 		.interrupts_cap = CAP_ID_INVALID,
 		.io_ports_cap = CAP_ID_INVALID,
+		.driver_context_cap = CAP_ID_INVALID,
 		.pid = PROCESS_PID_INVALID,
 		.supervisor = {
 			.self_cap = CAP_ID_INVALID,

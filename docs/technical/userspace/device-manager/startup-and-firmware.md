@@ -10,10 +10,10 @@ Init supervises the device manager as an essential userspace process. The manage
 2. Open `/boot/device_manager.elf` with `CAP_READ | CAP_DELEGATE`.
 3. Ask the loader to prepare a process named `device-manager`.
 4. Acquire optional ACPI, Device Tree, DMA, and x86 I/O-port kernel resources, plus the required interrupt root.
-5. Pass the physical-memory allocator, firmware providers, hardware roots, kernel command-line arguments, and standard output streams through `program_run()`.
+5. Pass the physical-memory allocator, firmware providers, hardware roots, authority to create a Host context, kernel command-line arguments, and standard output streams through `program_run()`.
 6. Retain the process capability in init and spawn a monitor thread through `process_finish_launch()` in `userspace/programs/init/src/supervisor.c`.
 
-Standard input is absent. Standard output and error use init's supervised output Stream. The manager requires a memory allocator and interrupt root. DMA, ACPI, Device Tree, and x86 I/O ports may be absent.
+Standard input is absent. Standard output and error use init's supervised output Stream. The manager requires a memory allocator, interrupt root, and Host environment creation authority. It creates a shared `drivers` context before loading the catalog and releases the environment grant, creation failure aborts startup. DMA, ACPI, Device Tree, and x86 I/O ports may be absent.
 
 The loader separately installs the registry grant and heap memory allocator in `struct process_startup_info`. The physical-memory allocator in the manager's application capability vector is broader hardware-discovery authority. It is not the allocator used implicitly by the C heap.
 

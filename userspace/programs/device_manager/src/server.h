@@ -27,6 +27,7 @@ struct device_server {
 	cap_id_t dma_cap;
 	cap_id_t interrupts_cap;
 	cap_id_t io_ports_cap;
+	cap_id_t driver_context_cap;
 	bool root_published;
 	bool root_transaction_finished;
 	bool root_transaction_committed;
