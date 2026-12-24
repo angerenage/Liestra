@@ -76,3 +76,16 @@ Test(init_identity, reports_system_reload_failure) {
 	cr_assert_eq(init_reload_system_identities(44u), SYSCALL_STATUS_BAD_ARGUMENT);
 	cr_assert_eq(reload_calls, 1u);
 }
+
+Test(init_identity, binds_device_admin_group) {
+	expected_group = "device-admin";
+	cr_assert_eq(init_bind_device_admin(11u, 22u, 33u), SYSCALL_STATUS_OK);
+	cr_assert_eq(bind_calls, 1u);
+}
+
+Test(init_identity, missing_device_admin_group_is_not_bound) {
+	expected_group = "device-admin";
+	find_status = SYSCALL_STATUS_UNAVAILABLE;
+	cr_assert_eq(init_bind_device_admin(11u, 22u, 33u), SYSCALL_STATUS_UNAVAILABLE);
+	cr_assert_eq(bind_calls, 0u);
+}

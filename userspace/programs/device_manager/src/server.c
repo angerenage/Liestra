@@ -615,6 +615,7 @@ bool device_server_init(struct device_server* server) {
 		.interrupts_cap = CAP_ID_INVALID,
 		.io_ports_cap = CAP_ID_INVALID,
 		.driver_context_cap = CAP_ID_INVALID,
+		.admin_context_cap = CAP_ID_INVALID,
 		.pid = PROCESS_PID_INVALID,
 		.catalog_generation = 1u,
 		.supervisor = {
@@ -668,8 +669,8 @@ bool device_server_advertise(struct device_server* server) {
 	};
 	struct registry_call_result result;
 	if (server == NULL || server->service_cap == CAP_ID_INVALID || server->service_advertised) return false;
-	result = registry_advertise_with_rights(
-			&selector, server->service_cap, DEVICE_MANAGER_CONTROL_RIGHTS | CAP_DELEGATE, DEVICE_MANAGER_CLIENT_RIGHTS);
+	result = registry_advertise_in_context(
+			server->admin_context_cap, &selector, server->service_cap, DEVICE_MANAGER_CONTROL_RIGHTS);
 	if (result.transport_status != SYSCALL_STATUS_OK || result.status != REGISTRY_STATUS_OK) return false;
 	server->service_advertised = true;
 	return true;
@@ -683,7 +684,8 @@ void device_server_deinit(struct device_server* server) {
 		.service = DEVICE_MANAGER_SERVICE_NAME,
 	};
 	if (server == NULL) return;
-	if (server->service_advertised) (void)registry_withdraw(&selector);
+	if (server->service_advertised)
+		(void)registry_withdraw_in_scope(REGISTRY_SCOPE_CONTEXT, server->admin_context_cap, &selector);
 	dm_supervisor_deinit(server);
 	if (server->endpoint != CHANNEL_ID_INVALID) {
 		for (struct dm_builder* builder = server->state.builders; builder != NULL; builder = builder->next)
@@ -707,6 +709,7 @@ void device_server_deinit(struct device_server* server) {
 	if (server->interrupts_cap != CAP_ID_INVALID) (void)cap_drop(server->interrupts_cap);
 	if (server->io_ports_cap != CAP_ID_INVALID) (void)cap_drop(server->io_ports_cap);
 	if (server->driver_context_cap != CAP_ID_INVALID) (void)cap_drop(server->driver_context_cap);
+	if (server->admin_context_cap != CAP_ID_INVALID) (void)cap_drop(server->admin_context_cap);
 	if (server->activity != CAP_ID_INVALID) (void)cap_drop(server->activity);
 	if (server->endpoint != CHANNEL_ID_INVALID) (void)channel_destroy(server->endpoint);
 	*server = (struct device_server){
@@ -719,6 +722,7 @@ void device_server_deinit(struct device_server* server) {
 		.interrupts_cap = CAP_ID_INVALID,
 		.io_ports_cap = CAP_ID_INVALID,
 		.driver_context_cap = CAP_ID_INVALID,
+		.admin_context_cap = CAP_ID_INVALID,
 		.pid = PROCESS_PID_INVALID,
 		.supervisor = {
 			.self_cap = CAP_ID_INVALID,

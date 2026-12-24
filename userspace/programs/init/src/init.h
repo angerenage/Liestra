@@ -21,6 +21,8 @@ struct init_state {
 	cap_id_t host_shadow_cap;
 	cap_id_t initial_shadow_cap;
 	cap_id_t input_context_cap;
+	cap_id_t device_admin_context_cap;
+	cap_id_t device_admin_control_cap;
 	cap_id_t vfs_mount_context_cap;
 	cap_id_t vfs_identity_request;
 	cap_id_t vfs_identity_reply;

@@ -13,11 +13,14 @@
 #include <system/capability.h>
 #include <system/kernel_resource.h>
 #include <system/process.h>
+#include <system/signal.h>
+#include <system/time.h>
 #include <runtime/program.h>
 #include <runtime/registry.h>
 #include <runtime/vfs.h>
 
 #include "arguments.h"
+#include "identity.h"
 #define DEVICE_MANAGER_FILE_PATH "/boot/device_manager.elf"
 #define DEVICE_MANAGER_PROCESS_NAME "device-manager"
 #define DEVICE_MANAGER_LOADER_SERVICE "elf64"
@@ -54,7 +57,7 @@ static syscall_status_t device_manager_optional_resource(
 	return status == SYSCALL_STATUS_UNAVAILABLE ? SYSCALL_STATUS_OK : status;
 }
 
-enum device_manager_launch_result device_manager_launch(const struct init_state* init, cap_id_t* out_process_cap) {
+enum device_manager_launch_result device_manager_launch(struct init_state* init, cap_id_t* out_process_cap) {
 	static const struct registry_protocol_query vfs_query = {
 		.namespace_path = VFS_NAMESPACE,
 		.protocol = VFS_PROTOCOL_NAME,
@@ -75,7 +78,11 @@ enum device_manager_launch_result device_manager_launch(const struct init_state*
 	cap_id_t interrupts_cap = CAP_ID_INVALID;
 	cap_id_t io_ports_cap = CAP_ID_INVALID;
 	cap_id_t output_cap = CAP_ID_INVALID;
+	cap_id_t ready = CAP_ID_INVALID;
+	struct self_info self = {0};
+	char init_pid[32];
 	const char** argv = NULL;
+	size_t argc = 0u;
 	enum registry_status registry_status;
 	syscall_status_t status;
 	bool temporary_caps_released = true;
@@ -130,6 +137,27 @@ enum device_manager_launch_result device_manager_launch(const struct init_state*
 #endif
 	if (status == SYSCALL_STATUS_OK && !init_arguments_vector(init, &argv)) status = SYSCALL_STATUS_FAILED;
 	if (status == SYSCALL_STATUS_OK) status = device_manager_output_stream(init, &output_cap, &output_cap_owned);
+	if (status == SYSCALL_STATUS_OK) status = process_self_info(&self);
+	if (status == SYSCALL_STATUS_OK) {
+		if (self.self_cap != CAP_ID_INVALID) (void)cap_drop(self.self_cap);
+		if (self.address_space_cap != CAP_ID_INVALID) (void)cap_drop(self.address_space_cap);
+		if (self.main_thread_cap != CAP_ID_INVALID) (void)cap_drop(self.main_thread_cap);
+		if (self.domain_cap != CAP_ID_INVALID) (void)cap_drop(self.domain_cap);
+		if (self.pid == PROCESS_PID_INVALID ||
+				snprintf(init_pid, sizeof(init_pid), "%llu", (unsigned long long)self.pid) <= 0)
+			status = SYSCALL_STATUS_FAILED;
+	}
+	if (status == SYSCALL_STATUS_OK) {
+		argc = init->argc == 0u ? 1u : init->argc;
+		const char** expanded = realloc(argv, (argc + 1u) * sizeof(*argv));
+		if (expanded == NULL) status = SYSCALL_STATUS_FAILED;
+		else {
+			argv = expanded;
+			if (init->argc == 0u) argv[0] = DEVICE_MANAGER_PROCESS_NAME;
+			argv[argc++] = init_pid;
+		}
+	}
+	if (status == SYSCALL_STATUS_OK) status = signal_create(&ready);
 	if (status == SYSCALL_STATUS_OK) {
 		const struct program_capability_argument capv[PROCESS_STARTUP_CAP_COUNT + DEVICE_MANAGER_CAPABILITY_COUNT] = {
 			[PROCESS_STARTUP_CAP_STDIN] =
@@ -156,6 +184,7 @@ enum device_manager_launch_result device_manager_launch(const struct init_state*
 						.capability = init->host_environment_cap,
 						.rights = CAP_CALL | CAP_ALLOCATE | CAP_DERIVE,
 					},
+			[PROCESS_STARTUP_CAP_COUNT + DEVICE_MANAGER_CAPABILITY_READY] = {.capability = ready, .rights = CAP_SIGNAL},
 			[PROCESS_STARTUP_CAP_COUNT + DEVICE_MANAGER_CAPABILITY_ACPI] =
 					{
 						.capability = acpi_cap,
@@ -187,7 +216,7 @@ enum device_manager_launch_result device_manager_launch(const struct init_state*
 			},
 		};
 		status = program_run(
-				&loaded, init->argc, argv, PROCESS_STARTUP_CAP_COUNT + DEVICE_MANAGER_CAPABILITY_COUNT, capv, &running);
+				&loaded, argc, argv, PROCESS_STARTUP_CAP_COUNT + DEVICE_MANAGER_CAPABILITY_COUNT, capv, &running);
 	}
 	free(argv);
 	if (output_cap_owned && !device_manager_drop_capability(&output_cap, "terminal output"))
@@ -198,16 +227,43 @@ enum device_manager_launch_result device_manager_launch(const struct init_state*
 	if (!device_manager_drop_capability(&interrupts_cap, "interrupts")) temporary_caps_released = false;
 	if (!device_manager_drop_capability(&io_ports_cap, "I/O ports")) temporary_caps_released = false;
 	if (status != SYSCALL_STATUS_OK) {
+		if (ready != CAP_ID_INVALID) (void)signal_destroy(ready);
 		printf("init: device manager start failed: %u\n", (unsigned)status);
 		(void)program_cancel(loaded.load_cap);
 		return DEVICE_MANAGER_LAUNCH_FAILED;
 	}
 	if (!device_manager_drop_capability(&running.thread_cap, "thread")) temporary_caps_released = false;
 	if (!temporary_caps_released) {
+		if (ready != CAP_ID_INVALID) (void)signal_destroy(ready);
 		(void)process_kill(running.process_cap, PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);
 		(void)process_wait(running.process_cap, NULL);
 		return DEVICE_MANAGER_LAUNCH_FAILED;
 	}
+	struct process_info_response child;
+	struct signal_message message;
+	bool received = false;
+	if (process_get_info(running.process_cap, &child) == SYSCALL_STATUS_OK) {
+		for (size_t attempt = 0u; attempt <= 200u; attempt++) {
+			if (signal_read(ready, &message, &received) != SYSCALL_STATUS_OK || received) break;
+			if (attempt == 200u || sleep_ms(50u) != SYSCALL_STATUS_OK) break;
+		}
+	}
+	(void)signal_destroy(ready);
+	if (!received || message.sender != child.pid || message.payload.args[0] == CAP_ID_INVALID ||
+			message.payload.args[1] == CAP_ID_INVALID ||
+			init_bind_device_admin(init->identity_public_cap, init->identity_binder_cap, message.payload.args[0]) !=
+					SYSCALL_STATUS_OK) {
+		if (received && message.sender == child.pid) {
+			if (message.payload.args[0] != CAP_ID_INVALID) (void)cap_drop(message.payload.args[0]);
+			if (message.payload.args[1] != CAP_ID_INVALID) (void)cap_drop(message.payload.args[1]);
+		}
+		(void)process_kill(running.process_cap, PROCESS_EXIT_SYSTEM_RUNTIME_INIT_FAILED);
+		(void)process_wait(running.process_cap, NULL);
+		(void)cap_drop(running.process_cap);
+		return DEVICE_MANAGER_LAUNCH_FAILED;
+	}
+	init->device_admin_context_cap = message.payload.args[0];
+	init->device_admin_control_cap = message.payload.args[1];
 	*out_process_cap = running.process_cap;
 	return DEVICE_MANAGER_LAUNCH_SUCCESS;
 }

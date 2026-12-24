@@ -28,6 +28,7 @@ struct device_server {
 	cap_id_t interrupts_cap;
 	cap_id_t io_ports_cap;
 	cap_id_t driver_context_cap;
+	cap_id_t admin_context_cap;
 	bool root_published;
 	bool root_transaction_finished;
 	bool root_transaction_committed;
@@ -44,7 +45,7 @@ struct device_server {
 /* Create the endpoint and publish the root constructor only to the manager itself. */
 bool device_server_init(struct device_server* server);
 
-/* Advertise the public read-only and init-grantable control service. */
+/* Advertise the control service in the administration context. */
 bool device_server_advertise(struct device_server* server);
 
 /* Unpublish every object and release all channel, device, and catalog state. */

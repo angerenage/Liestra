@@ -645,27 +645,11 @@ enum driver_catalog_readiness {
 	DRIVER_CATALOG_FAILED,
 };
 
-static enum driver_catalog_readiness update_driver_catalog(void) {
-	const struct registry_protocol_query query = {
-		.namespace_path = DEVICE_MANAGER_NAMESPACE,
-		.protocol = DEVICE_MANAGER_PROTOCOL_NAME,
-		.major = DEVICE_MANAGER_PROTOCOL_VERSION_MAJOR,
-		.minor = DEVICE_MANAGER_PROTOCOL_VERSION_MINOR,
-	};
+static enum driver_catalog_readiness update_driver_catalog(cap_id_t control) {
 	struct device_manager_update_catalog_response response;
-	cap_id_t control = CAP_ID_INVALID;
-	struct registry_call_result result = registry_grant(
-			supervisor_pid, &query, DEVICE_MANAGER_SERVICE_NAME, DEVICE_MANAGER_CONTROL_RIGHTS, &control);
-	if (result.status == REGISTRY_STATUS_NOT_FOUND) return DRIVER_CATALOG_WAIT;
-	if (result.transport_status != SYSCALL_STATUS_OK || result.status != REGISTRY_STATUS_OK) {
-		printf("init: device-manager control acquisition failed: transport=%u status=%u\n",
-				(unsigned)result.transport_status,
-				(unsigned)result.status);
-		return DRIVER_CATALOG_FAILED;
-	}
+	if (control == CAP_ID_INVALID) return DRIVER_CATALOG_WAIT;
 	syscall_status_t status =
 			device_manager_update_catalog(control, DRIVER_CATALOG_PATH, sizeof(DRIVER_CATALOG_PATH) - 1u, &response);
-	if (cap_drop(control) != SYSCALL_STATUS_OK) return DRIVER_CATALOG_FAILED;
 	if (status != SYSCALL_STATUS_OK) {
 		printf("init: device-manager catalog update call failed: %u\n", (unsigned)status);
 		return DRIVER_CATALOG_FAILED;
@@ -908,17 +892,10 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 		.major = 1u,
 		.service = "elf64",
 	};
-	static const struct registry_service_selector device_manager_selector = {
-		.namespace_path = DEVICE_MANAGER_NAMESPACE,
-		.protocol = DEVICE_MANAGER_PROTOCOL_NAME,
-		.major = DEVICE_MANAGER_PROTOCOL_VERSION_MAJOR,
-		.service = DEVICE_MANAGER_SERVICE_NAME,
-	};
 	const struct registry_service_selector* watched_services[] = {
 		&vfs_selector,
 		&tty_session_selector,
 		&loader_selector,
-		&device_manager_selector,
 	};
 	bool bootfs_mounted = false;
 	bool bootfs_watch_ready = false;
@@ -1318,6 +1295,13 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 							process_cap))
 					return 1;
 				device_manager_started = processes[SUPERVISED_DEVICE_MANAGER].state == SUPERVISED_PROCESS_RUNNING;
+				if (!device_manager_started) {
+					if (init->device_admin_context_cap != CAP_ID_INVALID)
+						(void)cap_drop(init->device_admin_context_cap);
+					if (init->device_admin_control_cap != CAP_ID_INVALID)
+						(void)cap_drop(init->device_admin_control_cap);
+					init->device_admin_context_cap = init->device_admin_control_cap = CAP_ID_INVALID;
+				}
 				continue;
 			}
 			processes[SUPERVISED_DEVICE_MANAGER].state = SUPERVISED_PROCESS_STOPPED;
@@ -1380,7 +1364,7 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 			continue;
 		}
 		if (configured_mounts_ready && (bootfs_at_root || system_identities_loaded) && !driver_catalog_updated) {
-			enum driver_catalog_readiness readiness = update_driver_catalog();
+			enum driver_catalog_readiness readiness = update_driver_catalog(init->device_admin_control_cap);
 			if (readiness == DRIVER_CATALOG_FAILED) return 1;
 			if (readiness == DRIVER_CATALOG_READY) {
 				driver_catalog_updated = true;
@@ -1592,6 +1576,9 @@ int supervisor_run(struct init_state* init, cap_id_t registry_process_cap) {
 				text_input_started = false;
 				break;
 			case SUPERVISED_DEVICE_MANAGER:
+				if (init->device_admin_context_cap != CAP_ID_INVALID) (void)cap_drop(init->device_admin_context_cap);
+				if (init->device_admin_control_cap != CAP_ID_INVALID) (void)cap_drop(init->device_admin_control_cap);
+				init->device_admin_context_cap = init->device_admin_control_cap = CAP_ID_INVALID;
 				device_manager_started = false;
 				driver_catalog_updated = false;
 				break;

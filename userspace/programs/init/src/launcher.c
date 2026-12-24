@@ -957,6 +957,9 @@ bool bootstrap_launch_identity_manager(struct init_state* init, cap_id_t* out_pr
 			init_bind_root_group(message.payload.args[0], message.payload.args[2], context_get_capability());
 	if (binding == SYSCALL_STATUS_OK)
 		binding = init_bind_input_group(message.payload.args[0], message.payload.args[2], init->input_context_cap);
+	if (binding == SYSCALL_STATUS_OK && init->device_admin_context_cap != CAP_ID_INVALID)
+		binding = init_bind_device_admin(
+				message.payload.args[0], message.payload.args[2], init->device_admin_context_cap);
 	if (binding != SYSCALL_STATUS_OK) {
 		printf("init: failed to bind system groups: %u\n", (unsigned)binding);
 		(void)cap_drop(message.payload.args[0]);

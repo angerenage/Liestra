@@ -1,10 +1,14 @@
+#include <errno.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include <base/cap.h>
 
 #include <protocol/device_manager.h>
+#include <protocol/device_manager_control.h>
 #include <system/capability.h>
+#include <system/signal.h>
 #include <runtime/context_manager.h>
 
 #include "bootstrap.h"
@@ -85,8 +89,18 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 			&server.driver_context_cap,
 			&context_shadow);
 	if (context_shadow != CAP_ID_INVALID) (void)cap_drop(context_shadow);
+	if (context_status == SYSCALL_STATUS_OK) {
+		context_shadow = CAP_ID_INVALID;
+		context_status = environment_create_context(capv[DEVICE_MANAGER_CAPABILITY_ENVIRONMENT],
+				"device-admin",
+				CONTEXT_DEFAULT_RIGHTS,
+				&server.admin_context_cap,
+				&context_shadow);
+		if (context_shadow != CAP_ID_INVALID) (void)cap_drop(context_shadow);
+	}
 	(void)cap_drop(capv[DEVICE_MANAGER_CAPABILITY_ENVIRONMENT]);
-	if (context_status != SYSCALL_STATUS_OK || server.driver_context_cap == CAP_ID_INVALID) {
+	if (context_status != SYSCALL_STATUS_OK || server.driver_context_cap == CAP_ID_INVALID ||
+			server.admin_context_cap == CAP_ID_INVALID) {
 		printf("device-manager: driver context creation failed: %u\n", (unsigned)context_status);
 		(void)release_source(selection.capability, "selected firmware");
 		(void)release_source(memory_allocator_cap, "memory allocator");
@@ -118,6 +132,37 @@ int main(int argc, char** argv, size_t capc, const cap_id_t* capv) {
 		device_server_deinit(&server);
 		return 1;
 	}
+
+	char* end = NULL;
+	errno = 0;
+	unsigned long long init_value = argc > 1 ? strtoull(argv[argc - 1], &end, 10) : 0u;
+	process_id_t init_pid = (process_id_t)init_value;
+	cap_id_t init_context = CAP_ID_INVALID, init_control = CAP_ID_INVALID;
+	struct signal_send_response ready_response;
+	if (argc <= 1 || errno != 0 || end == argv[argc - 1] || *end != '\0' ||
+			(unsigned long long)init_pid != init_value || init_pid == PROCESS_PID_INVALID ||
+			cap_delegate(server.admin_context_cap, init_pid, CONTEXT_FULL_RIGHTS, &init_context) != SYSCALL_STATUS_OK ||
+			cap_delegate(server.service_cap, init_pid, DEVICE_MANAGER_CONTROL_RIGHTS, &init_control) !=
+					SYSCALL_STATUS_OK ||
+			signal_send(capv[DEVICE_MANAGER_CAPABILITY_READY],
+					init_context,
+					init_control,
+					0u,
+					0u,
+					SIGNAL_SEND_FLAG_NONE,
+					&ready_response) != SYSCALL_STATUS_OK) {
+		if (init_context != CAP_ID_INVALID) (void)cap_revoke(init_context, 0u);
+		if (init_control != CAP_ID_INVALID) (void)cap_revoke(init_control, 0u);
+		(void)release_source(selection.capability, "selected firmware");
+		(void)release_source(memory_allocator_cap, "memory allocator");
+		(void)release_source(dma_cap, "DMA");
+		(void)release_source(interrupts_cap, "interrupts");
+		(void)release_source(io_ports_cap, "I/O ports");
+		device_server_deinit(&server);
+		return 1;
+	}
+	(void)cap_drop(capv[DEVICE_MANAGER_CAPABILITY_READY]);
+
 	printf("device-manager: selected %s firmware\n",
 			selection.source == DEVICE_MANAGER_FIRMWARE_SOURCE_DEVICE_TREE ? "Device Tree" : "ACPI");
 	if (!device_manager_parser_launch(&server,
