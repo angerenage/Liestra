@@ -46,7 +46,7 @@ Resources already delegated from a device and service capabilities published by 
 - Driver and catalog counts have no explicit quotas.
 - Every catalog generation is retained until manager shutdown.
 - A device with no matching driver has no binding record until a catalog eventually matches it.
-- The manager exposes no device enumeration, binding status, log retrieval, or manual rebind protocol.
+- Driver logs remain internal for now, the control protocol does not expose log retrieval.
 
 ## Test coverage
 
@@ -54,4 +54,4 @@ Resources already delegated from a device and service capabilities published by 
 
 The executable is also compiled as part of the userspace build. `test/capability/delegation.c` and `test/ipc/capability_queue.c` cover the underlying grant and channel behavior. `test/kernel_capability/device_tree.c`, `test/dt_test.c`, and `test/acpi_test.c` cover firmware providers and validation rather than userspace parser translation.
 
-Missing coverage includes zero-grants cleanup, catalog precedence, replacement with live bindings, process-exit ordering, retry timing, fallback, full server dispatch, reply cancellation, and guardian activation during manager failure.
+`device_manager_admin` covers list pagination, retired catalog lookup, capability acquisition rights, and per-device action dispatch. Missing coverage includes zero-grants cleanup, catalog precedence, replacement with live bindings, process-exit ordering, retry timing, fallback, end-to-end administration actions, reply cancellation, and guardian activation during manager failure.

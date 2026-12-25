@@ -56,3 +56,9 @@ Driver termination requests are attempted at most three times. Failure is report
 The manager publishes private stdout and stderr stream objects and grants each driver `CAP_CALL | CAP_WRITE`. `dispatch_output()` associates writes with the authenticated process PID, keeps the newest 16 KiB independently for each stream, and forwards the bytes to the manager's own output with a driver and device prefix.
 
 Allocation failure silently disables capture for that write. Captured buffers are retained across retries of the same driver and reset when switching to a fallback or reviving an unsupported binding from a new catalog. No current control operation exposes the retained bytes, wait status, or exit code. They are diagnostic state only.
+
+## Administration
+
+The control service lists device summaries and active driver declarations. Driver IDs pair a catalog generation with an index, retained retired declarations remain readable and selectable. Device lists are not snapshots, and a device may disappear before acquisition. A per-device administration capability is a separate object from the driver-facing device grant. Its read and write rights control inspection and driver actions, and a grant with delegation rights can be shared. Removing a device withdraws both objects.
+
+Restart, skip, and select are asynchronous. Restart preserves the automatic retry count, skip rejects the current driver and uses normal matching to find another, select clears the chosen matching driver's rejection and retry count before starting it. The supervisor stops the old process and its descendants and removes their devices before launching a replacement. A device with no remaining candidate enters the unsupported state. A teardown quarantine must be resolved before accepting another action. Later launch failures continue through the usual backoff and fallback rules.

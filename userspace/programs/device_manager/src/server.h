@@ -14,6 +14,7 @@
 /* A superseded catalog retained while live bindings still reference its declarations. */
 struct dm_retired_driver_catalog {
 	struct dm_driver_catalog catalog;
+	uint64_t generation;
 	struct dm_retired_driver_catalog* next;
 };
 

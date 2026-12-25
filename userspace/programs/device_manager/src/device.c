@@ -31,14 +31,18 @@ static bool string_copy(struct dm_string* string, const void* data, size_t size)
 	return true;
 }
 
-bool dm_identifier_valid(const void* name, size_t size) {
+bool dm_identifier_valid_with_limit(const void* name, size_t size, size_t limit) {
 	const uint8_t* bytes = name;
-	if (bytes == NULL || size == 0u || size > DEVICE_IDENTIFIER_MAX || bytes[0] < 'a' || bytes[0] > 'z') return false;
+	if (bytes == NULL || size == 0u || size > limit || bytes[0] < 'a' || bytes[0] > 'z') return false;
 	for (size_t index = 1u; index < size; index++) {
 		uint8_t byte = bytes[index];
 		if ((byte < 'a' || byte > 'z') && (byte < '0' || byte > '9') && byte != '_') return false;
 	}
 	return true;
+}
+
+bool dm_identifier_valid(const void* name, size_t size) {
+	return dm_identifier_valid_with_limit(name, size, DEVICE_IDENTIFIER_MAX);
 }
 
 bool dm_utf8_valid(const void* value, size_t size) {

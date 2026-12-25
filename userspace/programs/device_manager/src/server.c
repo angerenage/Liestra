@@ -16,6 +16,8 @@
 #include <runtime/registry_publication.h>
 #include <runtime/vfs.h>
 
+#include "admin.h"
+
 #define DEVICE_MANAGER_CONTROL_OBJECT_ID (DEVICE_INTERNAL_OBJECT_BASE + 3u)
 
 #define DEVICE_MANAGER_PROTOCOL_VERSION_MAJOR 1u
@@ -111,6 +113,7 @@ static bool update_catalog(struct device_server* server, const struct cap_reques
 	}
 	*retired = (struct dm_retired_driver_catalog){
 		.catalog = server->drivers,
+		.generation = server->catalog_generation,
 		.next = server->retired_drivers,
 	};
 	server->retired_drivers = retired;
@@ -139,7 +142,7 @@ static bool dispatch_manager(struct device_server* server, const struct cap_requ
 		return reply(call, &response, sizeof(response), SYSCALL_STATUS_OK);
 	}
 	if (header.op == DEVICE_MANAGER_OP_UPDATE_CATALOG) return update_catalog(server, call, data);
-	return reply_status(call, SYSCALL_STATUS_BAD_ARGUMENT);
+	return dm_admin_dispatch_manager(server, call, data);
 }
 
 static bool begin_builder(struct device_server* server, const struct cap_request* call, struct dm_device* parent,
@@ -186,8 +189,10 @@ static syscall_status_t abort_root_transaction(struct device_server* server) {
 		status = cap_unpublish(server->endpoint, builder->object_id);
 		if (status != SYSCALL_STATUS_OK && status != SYSCALL_STATUS_UNAVAILABLE) return status;
 	}
-	for (const struct dm_device* device = server->state.devices; device != NULL; device = device->next) {
+	for (struct dm_device* device = server->state.devices; device != NULL; device = device->next) {
 		if (device->parent != NULL || device->first_child != NULL) return SYSCALL_STATUS_FAILED;
+		status = dm_admin_unpublish_device(server, device);
+		if (status != SYSCALL_STATUS_OK) return status;
 		status = cap_unpublish(server->endpoint, device->id);
 		if (status != SYSCALL_STATUS_OK && status != SYSCALL_STATUS_UNAVAILABLE) return status;
 	}
@@ -561,6 +566,12 @@ bool device_server_dispatch(struct device_server* server, const struct cap_reque
 		if (dm_supervisor_dispatch(server, call, request)) return true;
 		return reply_status(call, SYSCALL_STATUS_BAD_ARGUMENT);
 	}
+	if (call->object_id >= DEVICE_ADMIN_OBJECT_BASE && call->object_id < DEVICE_BUILDER_OBJECT_BASE) {
+		device = dm_state_find_device(&server->state, call->object_id & (DEVICE_OBJECT_ID_LIMIT - 1u));
+		if (device == NULL || device->admin_cap == CAP_ID_INVALID)
+			return reply_status(call, SYSCALL_STATUS_UNAVAILABLE);
+		return dm_admin_dispatch_device(server, device, call, request);
+	}
 	builder = dm_state_find_builder(&server->state, call->object_id);
 	if (builder != NULL) return dispatch_builder(server, builder, call, request);
 	device = dm_state_find_device(&server->state, call->object_id);
@@ -670,7 +681,7 @@ bool device_server_advertise(struct device_server* server) {
 	struct registry_call_result result;
 	if (server == NULL || server->service_cap == CAP_ID_INVALID || server->service_advertised) return false;
 	result = registry_advertise_in_context(
-			server->admin_context_cap, &selector, server->service_cap, DEVICE_MANAGER_CONTROL_RIGHTS);
+			server->admin_context_cap, &selector, server->service_cap, DEVICE_MANAGER_CONTROL_RIGHTS | CAP_DELEGATE);
 	if (result.transport_status != SYSCALL_STATUS_OK || result.status != REGISTRY_STATUS_OK) return false;
 	server->service_advertised = true;
 	return true;
@@ -690,8 +701,10 @@ void device_server_deinit(struct device_server* server) {
 	if (server->endpoint != CHANNEL_ID_INVALID) {
 		for (struct dm_builder* builder = server->state.builders; builder != NULL; builder = builder->next)
 			(void)cap_unpublish(server->endpoint, builder->object_id);
-		for (struct dm_device* device = server->state.devices; device != NULL; device = device->next)
+		for (struct dm_device* device = server->state.devices; device != NULL; device = device->next) {
+			(void)dm_admin_unpublish_device(server, device);
 			(void)cap_unpublish(server->endpoint, device->id);
+		}
 		if (server->root_published) (void)cap_unpublish(server->endpoint, DEVICE_ROOT_OBJECT_ID);
 		if (server->service_cap != CAP_ID_INVALID)
 			(void)cap_unpublish(server->endpoint, DEVICE_MANAGER_CONTROL_OBJECT_ID);

@@ -14,6 +14,7 @@ device_manager_dep = declare_dependency(
 )
 
 device_manager_src = files(
+	'src/admin.c',
 	'src/bootstrap.c',
 	'src/device.c',
 	'src/driver.c',
@@ -46,16 +47,27 @@ if get_option('tests')
 		'dependencies': [identity_manager_protocol_dep],
 		'link_target': 'base',
 		'suites': ['unit', 'userspace'],
-	}]
-	hosted_test_suites += [{
+	},
+	{
 		'name': 'device_manager_catalog',
-		'sources': files('test/catalog.c', 'src/driver.c'),
+		'sources': files(
+			'test/catalog.c',
+			'src/device.c',
+			'src/driver.c'
+		),
 		'include_directories': [device_manager_include],
 		'dependencies': [vfs_protocol_dep, test_display_mock_dep],
 		'link_target': 'libyaml',
 		'suites': ['unit', 'userspace'],
-	}]
-	hosted_test_suites += [{
+	},
+	{
+		'name': 'device_manager_admin',
+		'sources': files('test/admin.c', 'src/admin.c'),
+		'include_directories': [device_manager_include],
+		'link_target': 'base',
+		'suites': ['unit', 'userspace'],
+	},
+	{
 		'name': 'device_manager_state',
 		'sources': files(
 			'test/state.c',

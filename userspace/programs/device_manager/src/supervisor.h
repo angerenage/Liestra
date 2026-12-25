@@ -7,6 +7,8 @@
 #include <base/cap.h>
 #include <base/process.h>
 
+#include <protocol/device_manager_control.h>
+
 #include "device.h"
 #include "driver.h"
 
@@ -39,10 +41,19 @@ struct dm_driver_log {
 	size_t size;
 };
 
+enum dm_admin_action {
+	DM_ADMIN_ACTION_NONE = 0u,
+	DM_ADMIN_ACTION_SKIP,
+	DM_ADMIN_ACTION_RESTART,
+	DM_ADMIN_ACTION_SELECT,
+};
+
 /* Runtime state for the active driver and any drivers that declined one device. */
 struct dm_driver_binding {
 	struct dm_device* device;
 	struct dm_driver* driver;
+	struct dm_driver* selected_driver;
+	enum dm_admin_action admin_action;
 	enum dm_driver_binding_state state;
 	uint64_t generation;
 	unsigned int restart_count;
@@ -92,3 +103,7 @@ syscall_status_t dm_supervisor_remove_child(struct device_server* server, struct
 
 /* Dispatch a private supervisor-control or driver-output call. */
 bool dm_supervisor_dispatch(struct device_server* server, const struct cap_request* call, const void* request);
+
+/* Request a supervised action; completion is reported through binding state. */
+enum device_manager_status dm_supervisor_admin_action(struct device_server* server, struct dm_device* device,
+		enum dm_admin_action action, uint64_t generation, struct dm_driver* selected_driver);

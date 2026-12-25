@@ -10,6 +10,7 @@
 #include <base/cap.h>
 
 #include <protocol/device.h>
+#include <protocol/device_manager_control.h>
 #include <protocol/vfs.h>
 #include <system/capability.h>
 #include <runtime/vfs.h>
@@ -201,8 +202,9 @@ static enum dm_driver_catalog_status parse_driver(struct dm_driver_catalog* cata
 	bool have_context_groups = false;
 
 	if (name_node == NULL || name_node->type != YAML_SCALAR_NODE ||
-			!dm_identifier_valid(name_node->data.scalar.value, name_node->data.scalar.length) || declaration == NULL ||
-			declaration->type != YAML_MAPPING_NODE)
+			!dm_identifier_valid_with_limit(
+					name_node->data.scalar.value, name_node->data.scalar.length, DRIVER_NAME_MAX) ||
+			declaration == NULL || declaration->type != YAML_MAPPING_NODE)
 		return DM_DRIVER_CATALOG_INVALID;
 	for (const struct dm_driver* existing = catalog->drivers; existing != NULL; existing = existing->next) {
 		if (string_equal(&existing->name, name_node->data.scalar.value, name_node->data.scalar.length))

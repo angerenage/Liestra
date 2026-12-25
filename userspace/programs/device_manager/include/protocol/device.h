@@ -4,10 +4,10 @@
 
 #include <base/cap.h>
 
+#include <protocol/device_manager_control.h>
+
 /* Protocol limits for diagnostic names, compatible IDs, and lower-snake-case identifiers. */
-#define DEVICE_NAME_MAX 255u
 #define DEVICE_COMPATIBLE_ID_MAX 255u
-#define DEVICE_IDENTIFIER_MAX 63u
 
 /* Per-builder retained-state and collection limits. */
 #define DEVICE_MAX_STATE_SIZE (1024u * 1024u)

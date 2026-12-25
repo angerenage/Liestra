@@ -11,6 +11,7 @@
 
 #define DEVICE_ROOT_OBJECT_ID UINT64_MAX
 #define DEVICE_OBJECT_ID_LIMIT (1ull << 62)
+#define DEVICE_ADMIN_OBJECT_BASE (1ull << 62)
 #define DEVICE_BUILDER_OBJECT_BASE (2ull << 62)
 #define DEVICE_INTERNAL_OBJECT_BASE (3ull << 62)
 
@@ -46,6 +47,7 @@ struct dm_resource {
 struct dm_device {
 	uint64_t id;          /* Private, monotonically assigned manager ID. */
 	cap_id_t manager_cap; /* Manager-owned source for future driver grants. */
+	cap_id_t admin_cap;   /* Source for per-device administration grants. */
 	struct dm_device* parent;
 	struct dm_device* first_child;
 	struct dm_device* last_child;
@@ -166,6 +168,9 @@ const struct dm_property* dm_device_find_property(const struct dm_device* device
 
 /* Find an immutable resource by its exact lower-snake-case name. */
 const struct dm_resource* dm_device_find_resource(const struct dm_device* device, const void* name, size_t name_size);
+
+/* Validate lower-snake-case identifier syntax with a caller-specific limit. */
+bool dm_identifier_valid_with_limit(const void* name, size_t size, size_t limit);
 
 /* Validate a nonempty lower-snake-case property or resource identifier. */
 bool dm_identifier_valid(const void* name, size_t size);

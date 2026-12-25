@@ -26,7 +26,7 @@ After configured mounts are ready, `update_driver_catalog()` in `userspace/progr
 
 The Identity Manager starts before the device manager and loads the boot identity catalogue before boot drivers are launched. Existing boot drivers retain their original declaration when the installed catalog is activated, changing their requested contexts takes effect on a future launch, not on the already running process.
 
-The manager advertises ordinary control clients only `CAP_CALL | CAP_READ`. The registry retains `CAP_WRITE`, allowing init's privileged `registry_grant()` path to obtain `DEVICE_MANAGER_CONTROL_RIGHTS` for replacement.
+The manager advertises control rights in the `device-admin` context, including delegation rights for sharing per-device administration capabilities. Context policy controls access to the service, individual requests are checked against the rights of the calling capability.
 
 `update_catalog()` loads the replacement before changing state. It allocates a retired-catalog node, moves the old catalog into it, installs the new catalog, increments `catalog_generation`, and calls `dm_supervisor_catalog_updated()`. Parse, allocation, or generation-overflow failure leaves the active catalog unchanged.
 

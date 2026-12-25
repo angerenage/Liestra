@@ -2,7 +2,7 @@
 
 The device manager owns an in-memory device forest, immutable device metadata, retained resource capabilities, a driver catalog, and the processes bound to devices. Firmware parsers create root devices. Bound drivers can create and remove descendants through their active device capability.
 
-The manager advertises only its catalog-control service in the registry. Device and builder capabilities are private userspace-provider objects on the manager's channel. They are granted directly to parsers and selected driver processes.
+The manager advertises its control service in the device-admin context. The service lists devices and drivers and issues per-device administration capabilities. Construction and driver-facing device capabilities remain separate objects granted to parsers and selected drivers.
 
 The construction and device protocols are declared in `userspace/programs/device_manager/include/protocol/device.h`. Startup capability positions are in `protocol/device_manager.h` beside it. The registry-facing catalog-control protocol is `userspace/include/protocol/device_manager_control.h`.
 

@@ -20,6 +20,7 @@
 #include <runtime/stream.h>
 #include <runtime/vfs.h>
 
+#include "admin.h"
 #include "group_context.h"
 #include "server.h"
 
@@ -520,6 +521,8 @@ static void stop_descendant_bindings(
 		struct device_server* server, struct dm_driver_binding* owner, uint64_t generation) {
 	for (struct dm_driver_binding* binding = server->supervisor.bindings; binding != NULL; binding = binding->next) {
 		if (!in_generation_subtree(binding->device, owner, generation)) continue;
+		binding->admin_action = DM_ADMIN_ACTION_NONE;
+		binding->selected_driver = NULL;
 		if (binding->state == DM_DRIVER_RUNNING || binding->state == DM_DRIVER_STARTING) {
 			binding->state = DM_DRIVER_STOPPING;
 			if (binding->process_cap != CAP_ID_INVALID) {
@@ -531,7 +534,7 @@ static void stop_descendant_bindings(
 				if (status != SYSCALL_STATUS_OK) server->fatal_error = true;
 			}
 		}
-		else {
+		else if (binding->state != DM_DRIVER_STOPPING) {
 			binding->generation++;
 			binding->state = DM_DRIVER_STOPPED;
 			binding->process_id = PROCESS_PID_INVALID;
@@ -564,6 +567,11 @@ static void remove_subtree_bindings(struct device_server* server, const struct d
 
 static syscall_status_t unpublish_device(void* context, uint64_t object_id) {
 	struct device_server* server = context;
+	struct dm_device* device = dm_state_find_device(&server->state, object_id);
+	if (device != NULL) {
+		syscall_status_t status = dm_admin_unpublish_device(server, device);
+		if (status != SYSCALL_STATUS_OK) return status;
+	}
 	return cap_unpublish(server->endpoint, object_id);
 }
 
@@ -643,6 +651,38 @@ static void finish_teardowns(struct device_server* server) {
 					(unsigned)status);
 			continue;
 		}
+		if (owner->admin_action != DM_ADMIN_ACTION_NONE) {
+			enum dm_admin_action action = owner->admin_action;
+			struct dm_driver* selected = owner->selected_driver;
+			owner->admin_action = DM_ADMIN_ACTION_NONE;
+			owner->selected_driver = NULL;
+			if (action == DM_ADMIN_ACTION_SKIP) {
+				binding_try_fallback(server, owner);
+				continue;
+			}
+			if (action == DM_ADMIN_ACTION_SELECT) {
+				for (size_t i = 0u; i < owner->rejected_count;) {
+					struct dm_driver* rejected = owner->rejected_drivers[i];
+					if (rejected == selected ||
+							(rejected->name.size == selected->name.size &&
+									memcmp(rejected->name.data, selected->name.data, selected->name.size) == 0)) {
+						owner->rejected_drivers[i] = owner->rejected_drivers[--owner->rejected_count];
+						continue;
+					}
+					i++;
+				}
+				owner->driver = selected;
+				owner->restart_count = 0u;
+				free(owner->stdout_log.data);
+				free(owner->stderr_log.data);
+				owner->stdout_log = (struct dm_driver_log){0};
+				owner->stderr_log = (struct dm_driver_log){0};
+			}
+			owner->quarantine_reason = DM_DRIVER_QUARANTINE_NONE;
+			binding_launch(server, owner);
+			if (owner->state == DM_DRIVER_WAITING_FOR_FALLBACK) binding_try_fallback(server, owner);
+			continue;
+		}
 		if (!fallback) {
 			binding_schedule_retry(server, owner);
 			fallback = owner->state == DM_DRIVER_WAITING_FOR_FALLBACK;
@@ -660,6 +700,13 @@ static void binding_exited(struct device_server* server, struct dm_driver_bindin
 	binding->process_id = PROCESS_PID_INVALID;
 	binding->last_wait_status = wait_status;
 	binding->last_exit_code = exit_code;
+	if (stopping && binding->admin_action != DM_ADMIN_ACTION_NONE) {
+		abort_owned_builders(server, binding, binding->generation);
+		binding->state = DM_DRIVER_WAITING_FOR_CHILDREN;
+		stop_descendant_bindings(server, binding, binding->generation);
+		finish_teardowns(server);
+		return;
+	}
 	if (stopping) {
 		binding->state = DM_DRIVER_STOPPED;
 		finish_teardowns(server);
@@ -887,6 +934,8 @@ syscall_status_t dm_supervisor_remove_child(struct device_server* server, struct
 	}
 	for (struct dm_driver_binding* binding = server->supervisor.bindings; binding != NULL; binding = binding->next) {
 		if (!in_device_subtree(binding->device, child)) continue;
+		binding->admin_action = DM_ADMIN_ACTION_NONE;
+		binding->selected_driver = NULL;
 		if (binding->state == DM_DRIVER_RUNNING || binding->state == DM_DRIVER_STARTING) {
 			binding->state = DM_DRIVER_STOPPING;
 			if (binding->process_cap != CAP_ID_INVALID) {
@@ -914,4 +963,64 @@ bool dm_supervisor_authorize_child(struct device_server* server, const struct dm
 	*out_binding = binding;
 	*out_generation = binding->generation;
 	return true;
+}
+
+static bool driver_matches_device(const struct dm_driver* driver, const struct dm_device* device) {
+	for (size_t i = 0u; i < device->compatible_count; i++)
+		for (size_t j = 0u; j < driver->compatible_count; j++)
+			if (device->compatible_ids[i].size == driver->compatible_ids[j].size &&
+					memcmp(device->compatible_ids[i].data,
+							driver->compatible_ids[j].data,
+							device->compatible_ids[i].size) == 0)
+				return true;
+	return false;
+}
+
+enum device_manager_status dm_supervisor_admin_action(struct device_server* server, struct dm_device* device,
+		enum dm_admin_action action, uint64_t generation, struct dm_driver* selected) {
+	struct dm_driver_binding* binding = device->binding;
+	if (server->root_published) return DEVICE_MANAGER_STATUS_INVALID_STATE;
+	for (struct dm_device* item = device; item != NULL; item = item->parent)
+		if (item->removing) return DEVICE_MANAGER_STATUS_INVALID_STATE;
+	if ((binding == NULL ? 0u : binding->generation) != generation) return DEVICE_MANAGER_STATUS_STALE_BINDING;
+	if (action == DM_ADMIN_ACTION_SELECT && (selected == NULL || !driver_matches_device(selected, device)))
+		return selected == NULL ? DEVICE_MANAGER_STATUS_NOT_FOUND : DEVICE_MANAGER_STATUS_NOT_COMPATIBLE;
+	if (binding == NULL) {
+		if (action != DM_ADMIN_ACTION_SELECT) return DEVICE_MANAGER_STATUS_INVALID_STATE;
+		binding = calloc(1u, sizeof(*binding));
+		if (binding == NULL) return DEVICE_MANAGER_STATUS_FAILED;
+		*binding = (struct dm_driver_binding){
+			.device = device,
+			.driver = selected,
+			.process_id = PROCESS_PID_INVALID,
+			.process_cap = CAP_ID_INVALID,
+			.next = server->supervisor.bindings
+		};
+		server->supervisor.bindings = binding;
+		device->binding = binding;
+	}
+	if (binding->admin_action != DM_ADMIN_ACTION_NONE || binding->state == DM_DRIVER_STOPPING ||
+			binding->state == DM_DRIVER_WAITING_FOR_CHILDREN || binding->state == DM_DRIVER_WAITING_FOR_FALLBACK ||
+			binding->state == DM_DRIVER_STARTING ||
+			(binding->state == DM_DRIVER_QUARANTINED && binding->quarantine_reason == DM_DRIVER_QUARANTINE_TEARDOWN))
+		return DEVICE_MANAGER_STATUS_INVALID_STATE;
+	if (binding->driver == NULL && action != DM_ADMIN_ACTION_SELECT) return DEVICE_MANAGER_STATUS_INVALID_STATE;
+	binding->admin_action = action;
+	binding->selected_driver = selected;
+	if (binding->process_cap != CAP_ID_INVALID) {
+		syscall_status_t status = kill_process_bounded(binding->process_cap, PROCESS_EXIT_SYSTEM_UNKNOWN);
+		if (status != SYSCALL_STATUS_OK) {
+			binding->admin_action = DM_ADMIN_ACTION_NONE;
+			binding->selected_driver = NULL;
+			return DEVICE_MANAGER_STATUS_FAILED;
+		}
+		binding->state = DM_DRIVER_STOPPING;
+	}
+	else {
+		abort_owned_builders(server, binding, binding->generation);
+		binding->state = DM_DRIVER_WAITING_FOR_CHILDREN;
+		stop_descendant_bindings(server, binding, binding->generation);
+		finish_teardowns(server);
+	}
+	return DEVICE_MANAGER_STATUS_OK;
 }

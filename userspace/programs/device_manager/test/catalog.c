@@ -3,17 +3,12 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <protocol/device_manager_control.h>
+#include <system/process.h>
+
 #include <criterion/criterion.h>
 
 #include "../src/driver.h"
-
-bool dm_identifier_valid(const void* name, size_t size) {
-	return name != NULL && size != 0u;
-}
-
-bool dm_utf8_valid(const void* value, size_t size) {
-	return value != NULL && size != 0u;
-}
 
 bool vfs_absolute_path_valid(const void* path, size_t size) {
 	return path != NULL && size != 0u && ((const char*)path)[0] == '/';
@@ -24,20 +19,48 @@ syscall_status_t cap_drop(cap_id_t cap) {
 	return SYSCALL_STATUS_OK;
 }
 
-static enum dm_driver_catalog_status load(const char* groups, struct dm_driver_catalog* catalog) {
+syscall_status_t process_validate_capability(
+		cap_id_t process_cap, cap_id_t capability, cap_rights_t rights, bool* out_valid) {
+	(void)process_cap;
+	(void)capability;
+	(void)rights;
+	(void)out_valid;
+	return SYSCALL_STATUS_FAILED;
+}
+
+static enum dm_driver_catalog_status load_named(
+		const char* name, const char* groups, struct dm_driver_catalog* catalog) {
 	char path[] = "/tmp/liestra-catalog-XXXXXX";
 	int fd = mkstemp(path);
 	cr_assert_geq(fd, 0);
 	FILE* file = fdopen(fd, "w");
 	cr_assert_not_null(file);
 	fprintf(file,
-			"format_version: 1\ndrivers:\n  example:\n    executable: /bin/example.elf\n"
+			"format_version: 1\ndrivers:\n  %s:\n    executable: /bin/example.elf\n"
 			"    compatible_ids: [example]\n    context_groups: %s\n",
+			name,
 			groups);
 	cr_assert_eq(fclose(file), 0);
 	enum dm_driver_catalog_status status = dm_driver_catalog_load(catalog, path);
 	(void)unlink(path);
 	return status;
+}
+
+static enum dm_driver_catalog_status load(const char* groups, struct dm_driver_catalog* catalog) {
+	return load_named("example", groups, catalog);
+}
+
+Test(device_manager_catalog, validates_driver_name_length_and_syntax) {
+	char name[DRIVER_NAME_MAX + 2u];
+	memset(name, 'a', sizeof(name));
+	name[DRIVER_NAME_MAX] = '\0';
+	struct dm_driver_catalog catalog = {0};
+	cr_assert_eq(load_named(name, "[]", &catalog), DM_DRIVER_CATALOG_OK);
+	dm_driver_catalog_deinit(&catalog);
+	name[DRIVER_NAME_MAX] = 'a';
+	name[DRIVER_NAME_MAX + 1u] = '\0';
+	cr_assert_eq(load_named(name, "[]", &catalog), DM_DRIVER_CATALOG_INVALID);
+	cr_assert_eq(load_named("Bad_name", "[]", &catalog), DM_DRIVER_CATALOG_INVALID);
 }
 
 Test(device_manager_catalog, accepts_ordered_group_contexts) {
